@@ -1,7 +1,5 @@
 # 复制知乎内容为Markdown
 
-> Forked from [RustyPiano/zhihu-to-markdown](https://github.com/RustyPiano/zhihu-to-markdown) (MIT)
-
 一键将知乎回答和专栏文章转换为 Markdown 格式，自动复制到剪贴板。
 
 ![截图](screenshot.png)
@@ -9,7 +7,7 @@
 ## 功能
 
 - **公式**：行内公式 + 块级公式
-- **富文本**：标题、引用、列表、链接、图片、代码块
+- **富文本**：标题、引用、列表、链接、图片、代码块、表格、分割线、引用
 - **知乎特色元素**：@用户链接、链接卡片（文章/回答/外链）
 - **一键复制**：点击页面右侧悬浮「Markdown」按钮即复制
 
@@ -21,6 +19,8 @@
 ## 项目主页
 
 [3plus10i/zhihu-to-markdown](https://github.com/3plus10i/zhihu-to-markdown)
+
+> 本项目基于 [RustyPiano/zhihu-to-markdown](https://github.com/RustyPiano/zhihu-to-markdown) 开发，进行了大幅优化和改进，感谢原作者贡献。
 
 ## 许可证
 
