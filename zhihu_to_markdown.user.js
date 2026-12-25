@@ -2,9 +2,9 @@
 // @name         知乎专栏转Markdown
 // @name:en      Zhihu to Markdown
 // @namespace    https://github.com/RustyPiano/zhihu-to-markdown
-// @version      1.1.0
-// @description  一键复制知乎专栏文章和回答为 Markdown，保留公式、代码、图片、作者和原文链接。
-// @description:en  Copy Zhihu articles and answers as Markdown with LaTeX, code, images and source links.
+// @version      1.2.0
+// @description  复制专栏、回答或选区为 Markdown，保留公式、代码和来源，支持打包图片离线保存。
+// @description:en  Copy articles, answers or selections as Markdown. Save an offline ZIP with images, math and source links.
 // @author       RustyPiano
 // @license      MIT
 // @homepage     https://github.com/RustyPiano/zhihu-to-markdown
@@ -13,7 +13,10 @@
 // @match        https://www.zhihu.com/question/*
 // @match        https://www.zhihu.com/answer/*
 // @icon         https://static.zhihu.com/heifetz/favicon.ico
+// @require      https://cdn.jsdelivr.net/npm/client-zip@2.6.0/worker.js#sha256=29589e4484698ddb53b14c9e5f07e60982ad6102c0e1bbd367b7f5a3db19a40d
 // @grant        GM_setClipboard
+// @grant        GM_xmlhttpRequest
+// @connect      zhimg.com
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -50,11 +53,12 @@
         return `[${text || escapeText(url)}](${url})`;
     }
 
-    function parseLink(el) {
+    function parseLink(el, state) {
         const url = urlOf(el.getAttribute('href'));
-        const card = el.matches('.LinkCard, [data-draft-type="link-card"]');
-        const title = el.dataset.text || el.querySelector('.LinkCard-title')?.textContent;
-        const text = card && title ? escapeText(title.trim()) : render(el);
+        const cardTitle = el.querySelector('.LinkCard-title, .CPSCommonCard-title');
+        const title = cardTitle?.textContent.trim() || el.dataset.text?.trim() || el.title;
+        const card = cardTitle || el.matches('.LinkCard, [data-draft-type="link-card"]');
+        const text = card ? escapeText(title || el.textContent.trim() || '查看链接') : render(el, state);
         if (el.matches('.RichContent-EntityWord') || /^https?:\/\/(zhida|www)\.zhihu\.com\/search\b/.test(url)) {
             return text;
         }
@@ -70,26 +74,58 @@
         return '';
     }
 
-    function parseImage(img) {
-        const src = imageUrl(img);
-        const alt = escapeText(img.alt || '');
-        return src ? `![${alt}](${src})` : alt;
+    function imageMarkdown(state, src, alt, displayed = '') {
+        if (!src) {
+            state.missingImages++;
+            return alt || '〔图片未加载〕';
+        }
+        if (state.images) {
+            // 只替换本次生成的图片地址，不改正文链接或代码里的同名 URL。
+            if (!state.images.has(src)) state.images.set(src, { token: crypto.randomUUID(), displayed });
+            src = state.images.get(src).token;
+        }
+        return `![${alt}](${src})`;
     }
 
-    function mathSource(el) {
+    const mathSelector = '.ztext-math, img.ee_img, img[data-tex], .katex-display, .katex';
+
+    function mathSource(el, state) {
         const script = el.querySelector('script[type^="math/tex"]');
         const annotation = el.querySelector('annotation[encoding="application/x-tex"]');
-        const source = el.dataset.tex || annotation?.textContent || script?.textContent || el.alt;
-        if (!source?.trim()) return { text: escapeText(el.textContent.trim()) };
+        const img = el.matches('img') ? el : el.querySelector('img');
+        const source = el.dataset.tex || annotation?.textContent || script?.textContent
+            || img?.dataset.tex || img?.alt || el.querySelector('.math-holder')?.textContent;
+        if (!source?.trim()) {
+            state.missingMath++;
+            if (imageUrl(img)) return { text: imageMarkdown(state, imageUrl(img), '公式') };
+            return { text: escapeText(el.textContent.trim()) || '〔公式未加载〕' };
+        }
         let tex = source.trim().replace(/\\bm\b/g, '\\boldsymbol');
         const bracketed = tex.startsWith('\\[') && tex.endsWith('\\]');
-        const block = bracketed || tex.endsWith('\\\\') || script?.type.includes('mode=display')
+        const standalone = el.parentElement?.matches('p') && Array.from(el.parentElement.childNodes)
+            .every(node => node === el || node.nodeName === 'BR' || (node.nodeType === Node.TEXT_NODE && !node.textContent.trim()));
+        const display = bracketed || standalone || tex.endsWith('\\\\') || script?.type.includes('mode=display')
             || el.matches('.ztext-math--block, [data-display="block"], [data-display="true"], .katex-display');
-        if (bracketed || (tex.startsWith('\\(') && tex.endsWith('\\)'))) {
-            tex = tex.slice(2, -2).trim();
-        }
-        if (block) tex = tex.replace(/\\\\$/, '').trim();
+        if (bracketed || (tex.startsWith('\\(') && tex.endsWith('\\)'))) tex = tex.slice(2, -2).trim();
+        if (display) tex = tex.replace(/\\\\$/, '').trim();
+        if (el.closest('td,th')) tex = tex.replace(/\s*\n\s*/g, ' ');
+        const block = display && !el.closest('td,th');
         return { text: block ? `$$\n${tex}\n$$` : `$${tex}$`, block };
+    }
+
+    function reference(el, state) {
+        const url = urlOf(el.dataset.url);
+        const title = escapeText((el.dataset.text || el.dataset.title || '').trim());
+        const note = link(title, url);
+        if (!note) return '';
+        if (!state.notes.has(note)) state.notes.set(note, state.notes.size + 1);
+        return '[^' + state.notes.get(note) + ']';
+    }
+
+    function video(el, state) {
+        const anchor = el.matches('a') ? el : el.querySelector('a[href]');
+        const target = anchor?.href || el.dataset.url || el.currentSrc || el.getAttribute('src') || el.querySelector('source')?.src;
+        return link(escapeText(el.dataset.name || el.title || '查看视频'), urlOf(target) || state.url);
     }
 
     function backticks(text, minimum) {
@@ -102,32 +138,34 @@
         const code = pre.querySelector('code') || pre;
         const lang = code.className.match(/(?:^|\s)(?:language-|lang-)([\w+#.-]+)/)?.[1]
             || pre.dataset.language || pre.closest('[data-code-lang]')?.dataset.codeLang || '';
-        const text = code.textContent;
+        const clone = code.cloneNode(true);
+        clone.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+        const text = clone.textContent;
         const fence = backticks(text, 3);
         return fence + lang.replace(/[^\w+#.-]/g, '') + '\n' + text
             + (text.endsWith('\n') ? '' : '\n') + fence;
     }
 
-    function parseList(list) {
+    function parseList(list, state) {
         const items = [];
         let index = list.start;
         let indent = '';
         for (const child of list.children) {
             if (child.matches('ul,ol') && items.length) {
                 // 知乎有时把子列表放在 li 后面，作为兄弟节点。
-                items.push(parseList(child).replace(/^./gm, indent + '$&'));
+                items.push(parseList(child, state).replace(/^./gm, indent + '$&'));
             } else if (child.matches('li')) {
                 if (child.hasAttribute('value')) index = child.value;
                 const marker = list.matches('ol') ? `${index++}. ` : '- ';
                 indent = ' '.repeat(marker.length);
-                const content = render(child);
+                const content = render(child, state);
                 items.push(marker + content.replace(/\n(?=.)/g, '\n' + indent));
             }
         }
         return items.join('\n');
     }
 
-    function parseTable(table) {
+    function parseTable(table, state) {
         const rows = Array.from(table.rows);
         if (!rows.length) return '';
         // Markdown 没有合并单元格，保留左上角内容，其余位置留空。
@@ -140,7 +178,7 @@
                 for (let i = y; i < end && rows[i].parentElement === row.parentElement; i++) {
                     for (let j = x; j < x + cell.colSpan; j++) cells[i][j] = '';
                 }
-                cells[y][x] = render(cell).replace(/ *\n+/g, '<br>').replace(/\|/g, '\\|');
+                cells[y][x] = render(cell, state).replace(/ *\n+/g, '<br>').replace(/\|/g, '\\|');
                 x += cell.colSpan;
             }
         });
@@ -152,11 +190,11 @@
             while (row.length < width) row.push('');
             return '| ' + row.join(' | ') + ' |';
         });
-        if (table.caption) lines.unshift(render(table.caption), '');
+        if (table.caption) lines.unshift(render(table.caption, state), '');
         return lines.join('\n');
     }
 
-    function render(parent, inline = false) {
+    function render(parent, state, inline = false) {
         const blocks = [];
         let line = '';
 
@@ -173,16 +211,20 @@
 
         for (const el of parent.childNodes) {
             if (el.nodeType === Node.TEXT_NODE) {
-                const text = el.textContent.replace(/\s+/g, ' ');
-                line += escapeText(text);
+                const text = el.textContent.replace(/\u200b/g, '').replace(/\s+/g, ' ');
+                line += escapeText(line.endsWith(' ') ? text.trimStart() : text);
                 continue;
             }
             if (el.nodeType !== Node.ELEMENT_NODE) continue;
             if (el.matches('noscript,script,style,button,svg,template,[hidden],.ztext-empty-paragraph')) continue;
-            if (el.matches('.ztext-math, img.ee_img, img[data-tex], .katex-display, .katex')) {
-                const math = mathSource(el);
+            if (el.matches(mathSelector)) {
+                const math = mathSource(el, state);
                 if (math.block) block(math.text);
                 else line += math.text;
+                continue;
+            }
+            if (el.matches('video, .VideoCard, .ZVideoItem, [data-draft-type="video"], iframe[src]')) {
+                block(video(el, state));
                 continue;
             }
             if (el.matches('[data-search-entity]')) {
@@ -194,23 +236,35 @@
                 case 'BR':
                     line = line.replace(/ +$/, '') + '  \n';
                     break;
-                case 'IMG':
-                    line += parseImage(el);
+                case 'IMG': {
+                    const src = imageUrl(el);
+                    if (el.matches('.ztext-gif') && src && src === urlOf(el.dataset.thumbnail)) state.posters++;
+                    const displayed = state.images && urlOf(el.currentSrc || el.getAttribute('src'));
+                    line += imageMarkdown(state, src, escapeText(el.alt || ''), displayed);
                     break;
+                }
                 case 'A':
-                    line += parseLink(el);
+                    line += parseLink(el, state);
                     break;
-                case 'SUP':
-                    if (el.dataset.url) {
-                        line += link(escapeText(el.textContent.trim() || el.dataset.text || '参考'), urlOf(el.dataset.url));
-                    } else {
-                        line += render(el, true);
+                case 'SUB': case 'SUP': {
+                    if (el.matches('sup[data-url], sup[data-text], sup[data-draft-type="reference"]')) {
+                        const mark = reference(el, state);
+                        if (mark) {
+                            line += mark;
+                            break;
+                        }
                     }
+                    const tag = el.localName;
+                    line += `<${tag}>${render(el, state, true)}</${tag}>`;
                     break;
+                }
                 case 'B': case 'STRONG': case 'I': case 'EM': case 'S': case 'DEL': case 'STRIKE': {
                     const marker = el.matches('b,strong') ? '**' : el.matches('i,em') ? '*' : '~~';
-                    const content = render(el);
+                    const raw = render(el, state, true);
+                    const content = raw.trim();
+                    if (raw.startsWith(' ') && line && !line.endsWith(' ')) line += ' ';
                     if (content) line += marker + content + marker;
+                    if (raw.endsWith(' ')) line += ' ';
                     break;
                 }
                 case 'CODE': {
@@ -223,31 +277,41 @@
                 case 'PRE':
                     block(codeBlock(el));
                     break;
-                case 'H1': case 'H2': case 'H3': case 'H4': case 'H5': case 'H6':
-                    block('#'.repeat(Number(el.tagName[1])) + ' ' + render(el));
+                case 'H1': case 'H2': case 'H3': case 'H4': case 'H5': case 'H6': {
+                    const title = el.childNodes.length === 1 && el.firstElementChild?.matches('b,strong')
+                        ? el.firstElementChild : el;
+                    block('#'.repeat(Number(el.tagName[1])) + ' ' + render(title, state));
                     break;
+                }
                 case 'HR':
                     block('---');
                     break;
                 case 'BLOCKQUOTE':
-                    block(render(el).split('\n').map(s => s ? '> ' + s : '>').join('\n'));
+                    block(render(el, state).split('\n').map(s => s ? '> ' + s : '>').join('\n'));
                     break;
                 case 'OL': case 'UL':
-                    block(parseList(el));
+                    block(parseList(el, state));
                     break;
                 case 'TABLE':
-                    block(parseTable(el));
+                    block(parseTable(el, state));
                     break;
                 case 'FIGCAPTION': {
-                    const caption = render(el);
+                    const caption = render(el, state);
                     if (caption) line += '  \n*' + caption + '*';
                     break;
                 }
-                case 'P': case 'DIV': case 'FIGURE': case 'SECTION':
-                    block(render(el));
+                case 'DIV':
+                    if (el.matches('.RichText-ConditionalImagePortal')) {
+                        line += render(el, state);
+                        break;
+                    }
+                    block(render(el, state));
+                    break;
+                case 'P': case 'FIGURE': case 'SECTION':
+                    block(render(el, state));
                     break;
                 default:
-                    line += render(el, true);
+                    line += render(el, state, true);
             }
         }
         flush();
@@ -287,59 +351,215 @@
         return first && key(imageUrl(first)) === key(url) ? '' : url;
     }
 
-    function convertToMarkdown(item) {
+    function selectionIn(body) {
+        const selected = window.getSelection();
+        if (!body || !selected?.rangeCount || selected.isCollapsed) return null;
+        const range = selected.getRangeAt(0);
+        if (!body.contains(range.commonAncestorContainer)) return null;
+        return range.cloneRange();
+    }
+
+    function selectedContent(range, body) {
+        // 公式是一个整体。仅选中渲染后的某个字符时仍须保留完整的 TeX。
+        for (const side of ['start', 'end']) {
+            const node = range[side + 'Container'];
+            const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+            const formula = el.closest(mathSelector);
+            if (!formula) continue;
+            if (side === 'start') range.setStartBefore(formula);
+            else range.setEndAfter(formula);
+        }
+        const common = range.commonAncestorContainer;
+        let parent = common.nodeType === Node.TEXT_NODE ? common.parentElement : common;
+        let fragment = range.cloneContents();
+        while (parent && parent !== body) {
+            const wrapper = parent.cloneNode(false);
+            wrapper.append(fragment);
+            fragment = wrapper;
+            parent = parent.parentElement;
+        }
+        const container = document.createDocumentFragment();
+        container.append(fragment);
+        return container;
+    }
+
+    function convertToMarkdown(item, mode, range) {
         const body = item.querySelector(bodySelector);
         if (!body) throw new Error('正文尚未加载，请稍后再试');
+        const excerpt = mode === 'selection';
+        if (excerpt && (!range || range.collapsed || !body.contains(range.commonAncestorContainer))) {
+            throw new Error('请在同一篇正文内选择内容');
+        }
         const collapsed = body.closest('.is-collapsed, .RichContent-inner--collapsed');
-        if (collapsed || body.closest('.RichContent')?.querySelector('.ContentItem-expandButton')) {
+        if (!excerpt && (collapsed || body.closest('.RichContent')?.querySelector('.ContentItem-expandButton'))) {
             throw new Error('请先展开全文');
         }
-        const content = render(body);
-        if (!content) throw new Error('未找到可复制的正文');
-
         const heading = isPost ? item.querySelector('.Post-Title') : document.querySelector('.QuestionHeader-title');
         const title = heading?.textContent.trim() || document.title.replace(/\s*-\s*知乎$/, '').trim();
-        const parts = [];
-        if (title) parts.push('# ' + escapeText(title));
-        if (isPost) {
-            const cover = coverUrl(item, title, body);
-            if (cover) parts.push('!' + link('封面', cover));
-        }
-        parts.push(content);
-
         const profile = item.querySelector('.AuthorInfo-head .UserLink-link');
         const author = profile || item.querySelector('.AuthorInfo-name');
         const name = author?.textContent.replace(/\u200b/g, '').trim();
-        const url = sourceUrl(item);
+        const state = {
+            url: sourceUrl(item),
+            notes: new Map(),
+            images: mode === 'zip' ? new Map() : null,
+            missingImages: 0, missingMath: 0, posters: 0, online: 0,
+        };
+        const parts = [];
+        if (!excerpt && mode !== 'body') {
+            if (title) parts.push('# ' + escapeText(title));
+            if (isPost) {
+                const cover = coverUrl(item, title, body);
+                if (cover) parts.push(imageMarkdown(state, cover, '封面'));
+            }
+        }
+        const content = render(excerpt ? selectedContent(range, body) : body, state);
+        if (!content) throw new Error('未找到可复制的正文');
+        parts.push(content);
+        for (const [note, index] of state.notes) parts.push(`[^${index}]: ${note}`);
+
         const credits = [];
         if (name) credits.push('作者：' + link(escapeText(name), urlOf(profile?.getAttribute('href'))));
-        if (url) credits.push(link('查看原文', url));
-        if (credits.length) parts.push('---', credits.join(' · '));
-        return parts.join('\n\n');
+        if (state.url) credits.push(link('查看原文', state.url));
+        if (mode !== 'body' && credits.length) parts.push('---', credits.join(' · '));
+        const base = !isPost && name ? title + ' - ' + name : title;
+        const filename = Array.from(base.replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' '))
+            .slice(0, 60).join('').trim().replace(/[. ]+$/, '') || '知乎';
+        const reserved = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(filename);
+        return { markdown: parts.join('\n\n'), filename: reserved ? '_' + filename : filename, state };
+    }
+
+    function warnings(state) {
+        const messages = [];
+        if (state.missingImages) messages.push(`${state.missingImages} 张图片未加载`);
+        if (state.missingMath) messages.push(`${state.missingMath} 处公式缺少源码`);
+        if (state.posters) messages.push(`${state.posters} 张动图仅有封面`);
+        if (state.online) messages.push(`${state.online} 张图片保留在线链接`);
+        return messages.join('，');
+    }
+
+    function download(blob, name) {
+        const anchor = document.createElement('a');
+        anchor.download = name;
+        anchor.href = URL.createObjectURL(blob);
+        anchor.click();
+        setTimeout(() => URL.revokeObjectURL(anchor.href), 30000);
+    }
+
+    function requestImage(src) {
+        const url = new URL(src);
+        if (!/(^|\.)zhimg\.com$/i.test(url.hostname) || url.port || url.username || url.password) {
+            throw new Error('非知乎图片');
+        }
+        url.protocol = 'https:';
+        if (typeof GM_xmlhttpRequest !== 'function') {
+            return fetch(url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000) })
+                .then(response => {
+                    if (!response.ok) throw new Error('图片不可用');
+                    return response.blob();
+                });
+        }
+        return new Promise((resolve, reject) => {
+            GM_xmlhttpRequest({
+                method: 'GET', url: url.href, anonymous: true, redirect: 'error',
+                headers: { Referer: location.origin + '/' },
+                responseType: 'blob', timeout: 15000,
+                onload: response => {
+                    if (response.status === 200) resolve(response.response);
+                    else reject(new Error('图片不可用'));
+                },
+                onerror: reject, ontimeout: reject, onabort: reject,
+            });
+        });
+    }
+
+    async function saveZip(result, progress) {
+        const { state, filename } = result;
+        if (typeof downloadZip !== 'function') throw new Error('打包组件未加载，请更新脚本');
+        const files = [];
+        let markdown = result.markdown;
+        let completed = 0;
+        const images = [...state.images];
+        const pending = images.entries();
+
+        async function worker() {
+            for (const [index, [src, { token, displayed }]] of pending) {
+                let path = src;
+                for (const url of new Set([src, displayed])) {
+                    if (!url) continue;
+                    let blob;
+                    try {
+                        blob = await requestImage(url);
+                    } catch {
+                        continue;
+                    }
+                    const type = blob?.type?.split(';')[0].match(/^image\/(jpeg|png|gif|webp|avif|bmp)$/i)?.[1];
+                    if (!type || !blob.size) continue;
+                    const ext = type === 'jpeg' ? 'jpg' : type;
+                    path = 'images/' + String(index + 1).padStart(3, '0') + '.' + ext;
+                    files.push({ name: path, input: blob });
+                    break;
+                }
+                if (path === src) state.online++;
+                markdown = markdown.replaceAll(token, () => path);
+                progress(`正在保存图片 ${++completed}/${images.length}`);
+            }
+        }
+        await Promise.all(Array.from({ length: Math.min(3, images.length) }, worker));
+        files.unshift({ name: filename + '.md', input: markdown });
+        const zip = await downloadZip(files).blob();
+        download(zip, filename + '.zip');
     }
 
     const style = document.createElement('style');
     style.textContent = `
-        .zhmd-copy {
+        .zhmd {
             display: inline-flex; align-items: center; vertical-align: middle;
-            margin-inline-start: 10px; padding: 3px 7px; border-radius: 5px;
-            border: 0; color: #1772f6; background: transparent;
-            font: 500 13px/20px system-ui, sans-serif; cursor: pointer; white-space: nowrap;
+            margin-inline-start: 10px; color: #646e7a; width: 130px;
+            flex: 0 1 130px; min-width: 60px; container-type: inline-size;
+            font: 14px/1.5 system-ui, sans-serif;
         }
-        .zhmd-copy:hover, .zhmd-copy:focus-visible { background: rgba(23,114,246,.09); }
-        .zhmd-copy[data-post] {
-            position: fixed; right: 24px; bottom: 84px; z-index: 98;
-            padding: 7px 13px; color: white; background: #1772f6;
-            border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.12);
+        .ContentItem-actions:has(> .zhmd) > .ContentItem-action { margin-inline-start: 14px; }
+        .zhmd button, .zhmd-menu button {
+            cursor: pointer; color: inherit; font: inherit; background: none;
+            border: 0; padding: 0; white-space: nowrap; text-align: left;
         }
-        .zhmd-copy[data-post]:hover:not([data-state]) { background: #065ed2; }
-        .zhmd-copy[data-state=ok] { color: #008353; background: #e3f7ee; }
-        .zhmd-copy[data-state=error] { color: #b13c22; background: #fff0ea; }
-        html[data-theme=dark] .zhmd-copy:not([data-post]):not([data-state]) { color: #78b7ff; }
-        .zhmd-dialog {
-            max-width: min(620px, 86vw); padding: 18px; border: none; border-radius: 12px;
-            margin: auto; color-scheme: light dark; color: CanvasText; background: Canvas;
+        .zhmd button { height: 32px; }
+        .zhmd button:hover, .zhmd button:focus-visible { color: #1772f6; }
+        .zhmd .zhmd-more { width: 22px; text-align: center; }
+        .zhmd-more::after {
+            content: ''; display: inline-block; height: 5px; width: 5px;
+            border-right: 1.5px solid; border-bottom: 1.5px solid;
+            transform: translateY(-3px) rotate(45deg);
         }
+        .zhmd-copy[data-state=ok] { color: #008353; }
+        .zhmd-copy[data-state=error] { color: #b13c22; }
+        .zhmd-copy:disabled { cursor: progress; }
+        @container (width < 125px) {
+            .zhmd-copy:not([data-state]) { font-size: 0; }
+            .zhmd-copy:not([data-state])::before { content: 'Markdown'; font: 14px system-ui; }
+        }
+        @container (width < 95px) {
+            .zhmd-copy:not([data-state])::before { content: 'MD'; }
+            .zhmd .zhmd-more { width: 18px; }
+            .zhmd-copy[data-state] { font-size: 12px; }
+        }
+        .zhmd-menu, .zhmd-dialog, .zhmd-status {
+            margin: 0; border: 1px solid #8883; border-radius: 9px;
+            padding: 5px; color: #252934; background: white;
+            box-shadow: 0 4px 22px #172d4c21; font: 14px/1.5 system-ui, sans-serif;
+        }
+        .zhmd-menu { position: fixed; inset: auto; }
+        .zhmd-menu button {
+            display: block; padding: 8px 12px; border-radius: 5px; width: 100%;
+        }
+        .zhmd-menu button:hover, .zhmd-menu button:focus-visible { background: #8590a61c; }
+        .zhmd-menu button:disabled { opacity: .5; cursor: default; }
+        .zhmd-status {
+            position: fixed; inset: auto auto 72px 50%; transform: translateX(-50%);
+            padding: 9px 15px; max-width: 86vw; width: max-content; z-index: 9999;
+        }
+        .zhmd-dialog { margin: auto; max-width: min(620px, 86vw); padding: 18px; }
         .zhmd-dialog::backdrop { background: rgba(0,0,0,.38); }
         .zhmd-dialog textarea {
             width: min(580px, 78vw); height: 50vh; display: block; padding: 10px;
@@ -347,10 +567,12 @@
             font: 14px/1.5 monospace; box-sizing: border-box; color: inherit; background: inherit;
         }
         .zhmd-dialog button { float: right; color: #1772f6; cursor: pointer; margin-left: 14px; }
+        html[data-theme=dark] .zhmd { color: #aab2c0; }
+        html[data-theme=dark] :is(.zhmd-menu,.zhmd-dialog,.zhmd-status) { background: #252932; color: #eee; }
     `;
     document.head.append(style);
 
-    function manualCopy(markdown) {
+    function manualCopy(markdown, warning) {
         const dialog = document.createElement('dialog');
         dialog.className = 'zhmd-dialog';
         dialog.setAttribute('aria-label', '手动复制 Markdown');
@@ -362,7 +584,7 @@
         area.readOnly = true;
         area.value = markdown;
         area.setAttribute('aria-label', 'Markdown');
-        dialog.append(close, '自动复制失败，请手动复制下方内容', area);
+        dialog.append(close, '自动复制失败，请手动复制下方内容', warning ? '。' + warning : '', area);
         dialog.onclose = () => dialog.remove();
         document.body.append(dialog);
         dialog.showModal();
@@ -370,65 +592,166 @@
         area.select();
     }
 
+    const status = document.createElement('div');
+    status.className = 'zhmd-status';
+    status.setAttribute('role', 'status');
+    let statusTimer;
+    function notify(message, duration = 4000) {
+        clearTimeout(statusTimer);
+        status.textContent = message;
+        document.body.append(status);
+        statusTimer = setTimeout(() => status.remove(), duration);
+    }
+
+    async function perform(item, mode, range) {
+        const button = item.querySelector('.zhmd-copy');
+        if (!button || button.disabled) return;
+        const more = item.querySelector('.zhmd-more');
+        more.disabled = true;
+        button.disabled = true;
+        clearTimeout(button.feedbackTimer);
+        const label = '复制 Markdown';
+        let outcome = '';
+        status.remove();
+        try {
+            const result = convertToMarkdown(item, mode, range);
+            if (mode === 'zip') {
+                button.textContent = '打包中';
+                button.dataset.state = 'busy';
+                await saveZip(result, notify);
+                outcome = '已打包';
+            } else if (mode === 'file') {
+                download(new Blob([result.markdown], { type: 'text/markdown;charset=utf-8' }), result.filename + '.md');
+                outcome = '已导出';
+            } else {
+                try {
+                    if (typeof GM_setClipboard === 'function') await GM_setClipboard(result.markdown, 'text');
+                    else await navigator.clipboard.writeText(result.markdown);
+                } catch {
+                    manualCopy(result.markdown, warnings(result.state));
+                    return;
+                }
+                outcome = '已复制';
+            }
+            const warning = warnings(result.state);
+            if (warning) notify(outcome + '，' + warning, 6500);
+            else if (mode === 'selection' || mode === 'zip') notify(outcome, 1800);
+        } catch (error) {
+            notify(error.message);
+            outcome = '未完成';
+        } finally {
+            button.disabled = false;
+            more.disabled = false;
+            button.textContent = outcome || label;
+            if (outcome) button.dataset.state = outcome === '未完成' ? 'error' : 'ok';
+            else delete button.dataset.state;
+            button.feedbackTimer = setTimeout(() => {
+                button.textContent = label;
+                delete button.dataset.state;
+            }, 2000);
+        }
+    }
+
+    const menu = document.createElement('div');
+    menu.className = 'zhmd-menu';
+    menu.popover = 'auto';
+    document.body.append(menu);
+
+    function openMenu(item, trigger, range) {
+        menu.replaceChildren();
+        const actions = [
+            ['body', '仅复制正文'], ['selection', '复制选中内容'],
+            ['file', '下载 Markdown'], ['zip', '下载 Markdown 和图片'],
+        ];
+        for (const [mode, label] of actions) {
+            const option = document.createElement('button');
+            option.type = 'button';
+            option.textContent = label;
+            option.disabled = mode === 'selection' && !range;
+            option.onclick = () => {
+                menu.hidePopover();
+                perform(item, mode, range);
+            };
+            menu.append(option);
+        }
+        menu.showPopover();
+        trigger.setAttribute('aria-expanded', 'true');
+        menu.ontoggle = () => {
+            if (!menu.matches(':popover-open')) {
+                trigger.setAttribute('aria-expanded', 'false');
+                menu.replaceChildren();
+            }
+        };
+        const rect = trigger.getBoundingClientRect();
+        const top = rect.bottom + menu.offsetHeight + 8 < innerHeight ? rect.bottom + 4 : rect.top - menu.offsetHeight - 4;
+        menu.style.top = Math.max(4, top) + 'px';
+        menu.style.left = Math.max(4, Math.min(rect.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 4)) + 'px';
+        menu.querySelector('button').focus({ preventScroll: true });
+    }
+
     function addButton(item) {
-        if (item.querySelector('.zhmd-copy')) return;
+        const bar = item.querySelector('.ContentItem-actions');
+        const existing = item.querySelector('.zhmd');
+        if (existing) {
+            if (bar && !bar.contains(existing)) bar.append(existing);
+            return;
+        }
         const body = item.querySelector(bodySelector);
         if (!body) return;
+        const controls = document.createElement('span');
+        controls.className = 'zhmd';
         const button = document.createElement('button');
         button.className = 'zhmd-copy';
         button.type = 'button';
+        button.title = '复制 Markdown';
         button.setAttribute('aria-live', 'polite');
-        const label = '复制 Markdown';
-        button.textContent = label;
-        let timer;
-        function feedback(message, state) {
-            clearTimeout(timer);
-            button.textContent = message;
-            button.dataset.state = state;
-            timer = setTimeout(() => {
-                button.textContent = label;
-                delete button.dataset.state;
-            }, 2400);
-        }
-
-        button.onclick = async event => {
-            event.stopPropagation();
-            let markdown;
-            try {
-                markdown = convertToMarkdown(item);
-            } catch (error) {
-                feedback(error.message, 'error');
-                return;
-            }
-            try {
-                if (typeof GM_setClipboard === 'function') {
-                    await GM_setClipboard(markdown, 'text');
-                } else {
-                    await navigator.clipboard.writeText(markdown);
-                }
-                feedback('已复制', 'ok');
-            } catch {
-                manualCopy(markdown);
-            }
+        button.textContent = '复制 Markdown';
+        button.onclick = () => perform(item, 'copy');
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'zhmd-more';
+        more.setAttribute('aria-label', '更多 Markdown 操作');
+        more.setAttribute('aria-expanded', 'false');
+        let range;
+        let closing;
+        more.onpointerdown = () => {
+            closing = more.getAttribute('aria-expanded') === 'true';
+            range = selectionIn(item.querySelector(bodySelector));
         };
-
-        const header = item.querySelector('.AuthorInfo-head');
-        if (isPost) {
-            button.dataset.post = '';
-            item.append(button);
-        } else if (header) {
-            header.append(button);
-        } else {
-            body.closest('.RichContent-inner').before(button);
-        }
+        more.onclick = () => {
+            if (closing || more.getAttribute('aria-expanded') === 'true') menu.hidePopover();
+            else openMenu(item, more, range || selectionIn(item.querySelector(bodySelector)));
+            closing = false;
+            range = null;
+        };
+        controls.onclick = event => event.stopPropagation();
+        controls.onmousedown = event => event.preventDefault();
+        controls.append(button, more);
+        const header = item.querySelector('.AuthorInfo-head, .Post-Header');
+        if (bar || header) (bar || header).append(controls);
+        else body.before(controls);
     }
+
+    document.addEventListener('keydown', event => {
+        if (event.code !== 'KeyM' || !event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey
+            || event.repeat || event.defaultPrevented || event.target.closest('input,textarea,[contenteditable=true]')) return;
+        const node = window.getSelection()?.anchorNode;
+        const body = (node?.nodeType === Node.TEXT_NODE ? node.parentElement : node)?.closest?.(bodySelector);
+        const item = body?.closest(itemSelector);
+        if (!item) return;
+        const range = selectionIn(body);
+        if (range) {
+            event.preventDefault();
+            perform(item, 'selection', range);
+        }
+    });
 
     document.querySelectorAll(itemSelector).forEach(addButton);
     const observer = new MutationObserver(records => {
         const items = new Set();
         for (const record of records) {
             for (const node of record.addedNodes) {
-                if (node.nodeType !== Node.ELEMENT_NODE || node.matches('.zhmd-copy')) continue;
+                if (node.nodeType !== Node.ELEMENT_NODE || node.matches('.zhmd,.zhmd-status')) continue;
                 const item = node.closest(itemSelector);
                 if (!item) {
                     node.querySelectorAll(itemSelector).forEach(el => items.add(el));
