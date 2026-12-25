@@ -1,108 +1,66 @@
-# 知乎专栏转Markdown
+# 知乎转 Markdown
 
-<p align="center">
-  <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License">
-  <img src="https://img.shields.io/badge/tampermonkey-v4.0+-green.svg" alt="Tampermonkey">
-  <img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Firefox%20%7C%20Edge-lightgrey.svg" alt="Platform">
-</p>
+把知乎专栏文章或单条回答复制到 Typora、Obsidian 等编辑器。保留公式、代码缩进和图片，文末附作者和原文链接。
 
-一键将知乎专栏文章转换为 Markdown 格式，完美支持 LaTeX 数学公式。
+**[安装脚本](https://raw.githubusercontent.com/RustyPiano/zhihu-to-markdown/main/zhihu_to_markdown.user.js)** · [查看源码](./zhihu_to_markdown.user.js) · [反馈问题](https://github.com/RustyPiano/zhihu-to-markdown/issues/new)
 
-## ✨ 功能特性
+## 使用
 
-- 🚀 **一键转换**：点击按钮即可将知乎文章转为 Markdown
-- 📐 **完美公式支持**：自动识别行内公式和块级公式
-- 📋 **自动复制**：转换后自动复制到剪贴板
-- 🎨 **兼容 Typora**：自动将 `\bm` 替换为 `\boldsymbol`
-- 📝 **元素支持**：标题、引用、列表、链接、图片、代码块等
+先安装 [Tampermonkey](https://www.tampermonkey.net/)，再点击上方的安装链接并确认。已经打开的知乎页面需要刷新。如果浏览器只显示源码，也可以在 Tampermonkey 中新建脚本，用完整源码替换模板并保存。
 
-## 📦 安装
+- **专栏文章**　点击页面右下角的「复制 Markdown」。有头图时，头图放在标题下方。
+- **问题页和回答详情页**　找到想保存的回答，点击作者旁的「复制 Markdown」。如果回答折叠了，先点「阅读全文」。
 
-### 1. 安装浏览器扩展
+按钮显示「已复制」后，在编辑器里粘贴即可。浏览器拒绝自动复制时，脚本会选中生成的 Markdown，按 `Ctrl+C` 或 `⌘C` 即可复制。
 
-首先安装用户脚本管理器：
+脚本沿用原安装名称「知乎专栏转Markdown」。从 1.0 升级时，如果脚本管理器提示新增页面，请确认允许访问知乎问题页和回答短链接。
 
-- Chrome/Edge: [Tampermonkey](https://chrome.google.com/webstore/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo)
-- Firefox: [Tampermonkey](https://addons.mozilla.org/firefox/addon/tampermonkey/) 或 [Greasemonkey](https://addons.mozilla.org/firefox/addon/greasemonkey/)
-- Safari: [Userscripts](https://apps.apple.com/app/userscripts/id1463298887)
+## 复制结果示例
 
-### 2. 安装脚本
+````markdown
+# 如何计算向量的长度？
 
-点击下方链接安装脚本：
-
-**[📥 点击安装脚本](https://raw.githubusercontent.com/RustyPiano/zhihu-to-markdown/main/zhihu_to_markdown.user.js)**
-
-或者手动安装：
-1. 打开 Tampermonkey 仪表盘
-2. 点击「添加新脚本」
-3. 复制 [`zhihu_to_markdown.user.js`](./zhihu_to_markdown.user.js) 的内容
-4. 粘贴并保存
-
-## 🎯 使用方法
-
-1. 访问知乎专栏文章页面（如 `https://zhuanlan.zhihu.com/p/xxx`）
-2. 页面右上角会出现 **「📋 转为Markdown」** 按钮
-3. 点击按钮，文章将自动转换为 Markdown 并复制到剪贴板
-4. 打开你喜欢的 Markdown 编辑器，粘贴即可
-
-![使用演示](./demo.gif)
-
-## 📐 公式转换规则
-
-| 原始格式 | 转换结果 | 说明 |
-|---------|---------|------|
-| 不以 `\\` 结尾 | `$公式$` | 行内公式 |
-| 以 `\\` 结尾 | `$$\n公式\n$$` | 块级公式 |
-| `\bm{x}` | `\boldsymbol{x}` | Typora 兼容 |
-
-## 🔧 支持的页面
-
-- ✅ 知乎专栏文章 (`zhuanlan.zhihu.com/p/*`)
-- ✅ 知乎问答回答 (`www.zhihu.com/question/*/answer/*`)
-
-## 📄 示例
-
-**转换前（知乎页面）：**
-
-![知乎页面](./example_before.png)
-
-**转换后（Markdown）：**
-
-```markdown
-# 文章标题
-
-> 引用内容，包含公式 $\mu$ 
-
-正文内容，这里有行内公式 $E=mc^2$，以及块级公式：
+给定向量 $\boldsymbol{x}=(3,4)$，它的长度为
 
 $$
-\int_0^\infty e^{-x^2} dx = \frac{\sqrt{\pi}}{2}
+\|\boldsymbol{x}\| = \sqrt{3^2+4^2} = 5
 $$
+
+```python
+from math import hypot
+
+def length(x, y):
+    return hypot(x, y)
 ```
 
-## 🤝 贡献
+---
 
-欢迎提交 Issue 和 Pull Request！
+作者：[作者名](作者主页) · [查看原文](回答永久链接)
+````
 
-1. Fork 本仓库
-2. 创建特性分支 (`git checkout -b feature/AmazingFeature`)
-3. 提交更改 (`git commit -m 'Add some AmazingFeature'`)
-4. 推送到分支 (`git push origin feature/AmazingFeature`)
-5. 提交 Pull Request
+## 转换细节
 
-## 📝 更新日志
+- 公式优先读取原始 LaTeX。行内公式使用 `$…$`，独立公式使用 `$$`。兼容知乎末尾的 `\\` 标记，将 `\bm` 转为 `\boldsymbol`。编辑器需要开启数学公式渲染。
+- 保留标题、引用、嵌套列表、代码块和表格。合并单元格的内容放在左上角，其余位置留空。
+- 图片优先使用原图地址，保留题注。脚本不下载图片，离线时或原图失效后可能无法显示。
+- 保留链接卡片的标题和目标网址，去掉知乎搜索词的自动链接。
+- 脚本只读取当前页面已加载的内容，在浏览器内转换，不上传正文或剪贴板内容。
 
-### v1.0.0 (2026-01-14)
-- 🎉 首次发布
-- 支持知乎专栏和回答页面
-- 完整的数学公式支持
-- 自动复制到剪贴板
+## 反馈与开发
 
-## 📜 许可证
+遇到格式问题，请在 [Issue](https://github.com/RustyPiano/zhihu-to-markdown/issues/new) 中附上可公开访问的链接、浏览器和脚本版本，以及出错的几行 Markdown 和预期结果。
 
-本项目采用 [MIT 许可证](./LICENSE)。
+脚本是单个 JavaScript 文件，使用时无需构建。开发测试使用 Node.js 24 和 Playwright，在本地页面中检查转换结果，不需要登录知乎。
 
-## 🙏 致谢
+```sh
+npm ci
+npx playwright install chromium webkit
+npm test
+BROWSER=webkit npm test
+```
 
-- 感谢所有使用和反馈的用户
-- 灵感来源于对知乎优质数学内容的整理需求
+## 致谢
+
+感谢 [XiaoBaiXBS](https://github.com/RustyPiano/zhihu-to-markdown/issues/1) 提出保留头图与来源的建议，[3plus10i](https://github.com/RustyPiano/zhihu-to-markdown/pull/2) 贡献图片、表格、链接卡片与按钮交互的改进，以及 [toyaix](https://github.com/toyaix/zhihu-to-markdown/commit/d6ad03d62ed7e1925d0891a9b5df550e297b83da) 对嵌套列表和链接处理的改进。
+
+[MIT License](./LICENSE)

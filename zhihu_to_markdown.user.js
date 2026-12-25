@@ -2,540 +2,442 @@
 // @name         知乎专栏转Markdown
 // @name:en      Zhihu to Markdown
 // @namespace    https://github.com/RustyPiano/zhihu-to-markdown
-// @version      1.0.0
-// @description  一键将知乎专栏文章转换为Markdown格式，完美支持LaTeX数学公式
-// @description:en  Convert Zhihu articles to Markdown with one click, with full LaTeX math support
+// @version      1.1.0
+// @description  一键复制知乎专栏文章和回答为 Markdown，保留公式、代码、图片、作者和原文链接。
+// @description:en  Copy Zhihu articles and answers as Markdown with LaTeX, code, images and source links.
 // @author       RustyPiano
 // @license      MIT
 // @homepage     https://github.com/RustyPiano/zhihu-to-markdown
 // @supportURL   https://github.com/RustyPiano/zhihu-to-markdown/issues
 // @match        https://zhuanlan.zhihu.com/p/*
-// @match        https://www.zhihu.com/question/*/answer/*
+// @match        https://www.zhihu.com/question/*
+// @match        https://www.zhihu.com/answer/*
 // @icon         https://static.zhihu.com/heifetz/favicon.ico
 // @grant        GM_setClipboard
-// @grant        GM_notification
 // @run-at       document-idle
+// @noframes
 // ==/UserScript==
-
-/**
- * 知乎专栏转Markdown
- * 
- * 功能特性：
- * - 一键转换知乎专栏文章为Markdown格式
- * - 自动识别行内公式和块级公式（以\\结尾的为块级公式）
- * - 自动替换 \bm 为 \boldsymbol（兼容Typora等编辑器）
- * - 支持标题、引用、列表、链接、图片等常见元素
- * - 转换后自动复制到剪贴板
- * 
- * 使用方法：
- * 1. 安装 Tampermonkey 或 Greasemonkey 浏览器扩展
- * 2. 安装本脚本
- * 3. 访问知乎专栏文章页面
- * 4. 点击页面右上角的「📋 转为Markdown」按钮
- * 5. Markdown内容将自动复制到剪贴板
- */
 
 (function () {
     'use strict';
 
-    // ==================== 配置 ====================
-    const CONFIG = {
-        // 按钮样式
-        button: {
-            top: '80px',
-            right: '20px',
-            background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-        },
-        // 通知显示时间（毫秒）
-        notificationDuration: 2000,
-    };
+    const isPost = location.hostname === 'zhuanlan.zhihu.com';
+    const itemSelector = isPost ? '.Post-Main' : '.AnswerItem';
+    const bodySelector = isPost
+        ? '.Post-RichText, .Post-RichTextContainer .RichText.ztext'
+        : '.RichContent-inner .RichText.ztext';
 
-    // ==================== 核心解析逻辑 ====================
-
-    /**
-     * 解析HTML元素为Markdown文本
-     * @param {Node} element - 要解析的DOM节点
-     * @returns {string} Markdown文本
-     */
-    function parseElement(element) {
-        // 文本节点
-        if (element.nodeType === Node.TEXT_NODE) {
-            return element.textContent.replace(/\s+/g, ' ');
-        }
-
-        // 非元素节点跳过
-        if (element.nodeType !== Node.ELEMENT_NODE) {
-            return '';
-        }
-
-        const tagName = element.tagName.toLowerCase();
-
-        // 数学公式 <span class="ztext-math">
-        if (tagName === 'span' && element.classList.contains('ztext-math')) {
-            return parseMathFormula(element);
-        }
-
-        // 链接 <a>
-        if (tagName === 'a') {
-            return parseLink(element);
-        }
-
-        // 换行 <br>
-        if (tagName === 'br') {
-            return '\n';
-        }
-
-        // 粗体
-        if (tagName === 'strong' || tagName === 'b') {
-            const text = parseChildren(element).trim();
-            return text ? `**${text}**` : '';
-        }
-
-        // 斜体
-        if (tagName === 'em' || tagName === 'i') {
-            const text = parseChildren(element).trim();
-            return text ? `*${text}*` : '';
-        }
-
-        // 行内代码
-        if (tagName === 'code') {
-            return `\`${element.textContent}\``;
-        }
-
-        // 代码块
-        if (tagName === 'pre') {
-            const code = element.querySelector('code');
-            const language = code?.className.match(/language-(\w+)/)?.[1] || '';
-            const content = code?.textContent || element.textContent;
-            return `\n\n\`\`\`${language}\n${content}\n\`\`\`\n\n`;
-        }
-
-        // 段落
-        if (tagName === 'p') {
-            if (element.classList.contains('ztext-empty-paragraph')) {
-                return '\n\n';
-            }
-            const content = parseChildren(element).trim();
-            return content ? `\n\n${content}\n\n` : '';
-        }
-
-        // 引用块
-        if (tagName === 'blockquote') {
-            return parseBlockquote(element);
-        }
-
-        // 标题 h1-h6
-        if (/^h[1-6]$/.test(tagName)) {
-            const level = parseInt(tagName[1]);
-            const content = parseChildren(element).trim();
-            return `\n\n${'#'.repeat(level)} ${content}\n\n`;
-        }
-
-        // 列表
-        if (tagName === 'ul' || tagName === 'ol') {
-            return parseList(element, tagName);
-        }
-
-        // 图片
-        if (tagName === 'img') {
-            return parseImage(element);
-        }
-
-        // figure（通常包含图片）
-        if (tagName === 'figure') {
-            const content = parseChildren(element).trim();
-            return `\n\n${content}\n\n`;
-        }
-
-        // 图片说明
-        if (tagName === 'figcaption') {
-            const content = parseChildren(element).trim();
-            return content ? `\n*${content}*\n` : '';
-        }
-
-        // 知乎搜索实体链接
-        if (tagName === 'span' && element.hasAttribute('data-search-entity')) {
-            return element.textContent;
-        }
-
-        // 分隔线
-        if (tagName === 'hr') {
-            return '\n\n---\n\n';
-        }
-
-        // 默认：递归解析子元素
-        return parseChildren(element);
+    function escapeText(text) {
+        return text.replace(/[\\`*_[\]~$]/g, '\\$&')
+            .replace(/&(?=#?\w+;)/g, '&amp;').replace(/</g, '&lt;')
+            .replace(/^(\s*)([>#]|\+ |- |---)/, '$1\\$2')
+            .replace(/^(\s*\d+)([.)])(?=\s)/, '$1\\$2');
     }
 
-    /**
-     * 解析子元素
-     */
-    function parseChildren(element) {
-        return Array.from(element.childNodes).map(parseElement).join('');
-    }
-
-    /**
-     * 解析数学公式
-     */
-    function parseMathFormula(element) {
-        let tex = element.getAttribute('data-tex') || '';
-
-        // 替换 \bm 为 \boldsymbol（Typora等编辑器兼容）
-        tex = tex.replace(/\\bm\b/g, '\\boldsymbol');
-
-        // 判断是否为块级公式：以 \\ 结尾
-        const isBlock = tex.trim().endsWith('\\\\');
-
-        if (isBlock) {
-            // 块级公式：去掉末尾的 \\
-            tex = tex.trim().replace(/\\\\$/, '').trim();
-            return `\n\n$$\n${tex}\n$$\n\n`;
-        } else {
-            // 行内公式
-            return `$${tex}$`;
+    function urlOf(raw) {
+        if (!raw?.trim() || !URL.canParse(raw, location.href)) return '';
+        let url = new URL(raw, location.href);
+        if (url.hostname === 'link.zhihu.com') {
+            const target = url.searchParams.get('target');
+            if (target && URL.canParse(target)) url = new URL(target);
         }
+        if (!['https:', 'http:', 'mailto:'].includes(url.protocol)) return '';
+        return url.href.replace(/\(/g, '%28').replace(/\)/g, '%29');
     }
 
-    /**
-     * 解析链接
-     */
-    function parseLink(element) {
-        const href = element.getAttribute('href') || '';
-        const text = parseChildren(element).trim();
+    function link(text, url) {
+        if (!url) return text;
+        return `[${text || escapeText(url)}](${url})`;
+    }
 
-        // 过滤知乎内部搜索链接（保留文本但不保留链接）
-        if (href.includes('zhida.zhihu.com/search')) {
+    function parseLink(el) {
+        const url = urlOf(el.getAttribute('href'));
+        const card = el.matches('.LinkCard, [data-draft-type="link-card"]');
+        const title = el.dataset.text || el.querySelector('.LinkCard-title')?.textContent;
+        const text = card && title ? escapeText(title.trim()) : render(el);
+        if (el.matches('.RichContent-EntityWord') || /^https?:\/\/(zhida|www)\.zhihu\.com\/search\b/.test(url)) {
             return text;
         }
-
-        if (href && text) {
-            return `[${text}](${href})`;
-        }
-        return text;
+        return link(text, url);
     }
 
-    /**
-     * 解析引用块
-     */
-    function parseBlockquote(element) {
-        const content = parseChildren(element).trim();
-        const lines = content.split('\n').filter(line => line.trim());
-        const quoted = lines.map(line => `> ${line.trim()}`).join('\n');
-        return `\n\n${quoted}\n\n`;
-    }
-
-    /**
-     * 解析列表
-     */
-    function parseList(element, tagName) {
-        const items = Array.from(element.querySelectorAll(':scope > li')).map((li, i) => {
-            const content = parseChildren(li).trim();
-            return tagName === 'ul' ? `- ${content}` : `${i + 1}. ${content}`;
-        });
-        return `\n\n${items.join('\n')}\n\n`;
-    }
-
-    /**
-     * 解析图片
-     */
-    function parseImage(element) {
-        const src = element.getAttribute('src') ||
-            element.getAttribute('data-src') ||
-            element.getAttribute('data-original') || '';
-        const alt = element.getAttribute('alt') || '';
-        return src ? `![${alt}](${src})` : '';
-    }
-
-    // ==================== 工具函数 ====================
-
-    /**
-     * 规范化空白字符
-     */
-    function normalizeWhitespace(text) {
-        let lines = text.split('\n').map(line => line.trim());
-        text = lines.join('\n');
-        text = text.replace(/\n{3,}/g, '\n\n');
-        return text.trim();
-    }
-
-    /**
-     * 获取文章标题
-     */
-    function getTitle() {
-        const selectors = [
-            'h1.Post-Title',
-            '.QuestionHeader-title',
-            'h1[data-zop]',
-            'title'
-        ];
-
-        for (const selector of selectors) {
-            const el = document.querySelector(selector);
-            if (el) {
-                let title = el.textContent.trim();
-                title = title.replace(/\s*-\s*知乎$/, '');
-                return title;
-            }
+    function imageUrl(img) {
+        if (!img) return '';
+        for (const attr of ['data-original', 'data-actualsrc', 'data-src', 'src']) {
+            const url = urlOf(img.getAttribute(attr));
+            if (/^https?:/.test(url)) return url;
         }
         return '';
     }
 
-    /**
-     * 转换为Markdown
-     */
-    function convertToMarkdown() {
-        // 查找文章内容区域
-        const contentSelectors = [
-            '.RichText.ztext.Post-RichText',
-            '.RichText.ztext.css-1g0fqss',
-            '.RichText.ztext',
-            '.Post-RichTextContainer .RichText'
-        ];
-
-        let contentDiv = null;
-        for (const selector of contentSelectors) {
-            contentDiv = document.querySelector(selector);
-            if (contentDiv) break;
-        }
-
-        if (!contentDiv) {
-            alert('❌ 未找到文章内容区域\n\n请确保当前页面是知乎专栏文章或回答页面。');
-            return null;
-        }
-
-        // 解析内容
-        let markdown = parseChildren(contentDiv);
-        markdown = normalizeWhitespace(markdown);
-
-        // 添加标题
-        const title = getTitle();
-        if (title) {
-            markdown = `# ${title}\n\n${markdown}`;
-        }
-
-        return markdown;
+    function parseImage(img) {
+        const src = imageUrl(img);
+        const alt = escapeText(img.alt || '');
+        return src ? `![${alt}](${src})` : alt;
     }
 
-    // ==================== UI 组件 ====================
-
-    /**
-     * 创建转换按钮
-     */
-    function createButton() {
-        const btn = document.createElement('button');
-        btn.textContent = '📋 转为Markdown';
-        btn.id = 'zhihu-to-markdown-btn';
-
-        Object.assign(btn.style, {
-            position: 'fixed',
-            top: CONFIG.button.top,
-            right: CONFIG.button.right,
-            zIndex: '9999',
-            padding: '10px 16px',
-            background: CONFIG.button.background,
-            color: 'white',
-            border: 'none',
-            borderRadius: '8px',
-            cursor: 'pointer',
-            fontSize: '14px',
-            fontWeight: '500',
-            boxShadow: '0 4px 15px rgba(102, 126, 234, 0.4)',
-            transition: 'all 0.3s ease',
-            fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-        });
-
-        // 悬停效果
-        btn.addEventListener('mouseenter', () => {
-            btn.style.transform = 'translateY(-2px)';
-            btn.style.boxShadow = '0 6px 20px rgba(102, 126, 234, 0.5)';
-        });
-
-        btn.addEventListener('mouseleave', () => {
-            btn.style.transform = 'translateY(0)';
-            btn.style.boxShadow = '0 4px 15px rgba(102, 126, 234, 0.4)';
-        });
-
-        // 点击事件
-        btn.addEventListener('click', handleConvert);
-
-        document.body.appendChild(btn);
+    function mathSource(el) {
+        const script = el.querySelector('script[type^="math/tex"]');
+        const annotation = el.querySelector('annotation[encoding="application/x-tex"]');
+        const source = el.dataset.tex || annotation?.textContent || script?.textContent || el.alt;
+        if (!source?.trim()) return { text: escapeText(el.textContent.trim()) };
+        let tex = source.trim().replace(/\\bm\b/g, '\\boldsymbol');
+        const bracketed = tex.startsWith('\\[') && tex.endsWith('\\]');
+        const block = bracketed || tex.endsWith('\\\\') || script?.type.includes('mode=display')
+            || el.matches('.ztext-math--block, [data-display="block"], [data-display="true"], .katex-display');
+        if (bracketed || (tex.startsWith('\\(') && tex.endsWith('\\)'))) {
+            tex = tex.slice(2, -2).trim();
+        }
+        if (block) tex = tex.replace(/\\\\$/, '').trim();
+        return { text: block ? `$$\n${tex}\n$$` : `$${tex}$`, block };
     }
 
-    /**
-     * 处理转换
-     */
-    function handleConvert() {
-        const markdown = convertToMarkdown();
-        if (!markdown) return;
-
-        // 复制到剪贴板
-        copyToClipboard(markdown);
+    function backticks(text, minimum) {
+        const runs = text.match(/`+/g) || [];
+        const length = runs.reduce((size, run) => Math.max(size, run.length + 1), minimum);
+        return '`'.repeat(length);
     }
 
-    /**
-     * 复制到剪贴板
-     */
-    function copyToClipboard(text) {
-        // 优先使用 GM_setClipboard
-        if (typeof GM_setClipboard !== 'undefined') {
-            GM_setClipboard(text, 'text');
-            showNotification('✅ 已复制到剪贴板！', 'success');
-            return;
+    function codeBlock(pre) {
+        const code = pre.querySelector('code') || pre;
+        const lang = code.className.match(/(?:^|\s)(?:language-|lang-)([\w+#.-]+)/)?.[1]
+            || pre.dataset.language || pre.closest('[data-code-lang]')?.dataset.codeLang || '';
+        const text = code.textContent;
+        const fence = backticks(text, 3);
+        return fence + lang.replace(/[^\w+#.-]/g, '') + '\n' + text
+            + (text.endsWith('\n') ? '' : '\n') + fence;
+    }
+
+    function parseList(list) {
+        const items = [];
+        let index = list.start;
+        let indent = '';
+        for (const child of list.children) {
+            if (child.matches('ul,ol') && items.length) {
+                // 知乎有时把子列表放在 li 后面，作为兄弟节点。
+                items.push(parseList(child).replace(/^./gm, indent + '$&'));
+            } else if (child.matches('li')) {
+                if (child.hasAttribute('value')) index = child.value;
+                const marker = list.matches('ol') ? `${index++}. ` : '- ';
+                indent = ' '.repeat(marker.length);
+                const content = render(child);
+                items.push(marker + content.replace(/\n(?=.)/g, '\n' + indent));
+            }
+        }
+        return items.join('\n');
+    }
+
+    function parseTable(table) {
+        const rows = Array.from(table.rows);
+        if (!rows.length) return '';
+        // Markdown 没有合并单元格，保留左上角内容，其余位置留空。
+        const cells = rows.map(() => []);
+        rows.forEach((row, y) => {
+            let x = 0;
+            for (const cell of row.cells) {
+                while (cells[y][x] !== undefined) x++;
+                const end = Math.min(rows.length, y + (cell.rowSpan || rows.length));
+                for (let i = y; i < end && rows[i].parentElement === row.parentElement; i++) {
+                    for (let j = x; j < x + cell.colSpan; j++) cells[i][j] = '';
+                }
+                cells[y][x] = render(cell).replace(/ *\n+/g, '<br>').replace(/\|/g, '\\|');
+                x += cell.colSpan;
+            }
+        });
+        const width = Math.max(...cells.map(row => row.length));
+        if (!width) return '';
+        if (!rows[0].querySelector('th') && !table.tHead) cells.unshift([]);
+        cells.splice(1, 0, Array(width).fill('---'));
+        const lines = cells.map(row => {
+            while (row.length < width) row.push('');
+            return '| ' + row.join(' | ') + ' |';
+        });
+        if (table.caption) lines.unshift(render(table.caption), '');
+        return lines.join('\n');
+    }
+
+    function render(parent, inline = false) {
+        const blocks = [];
+        let line = '';
+
+        function flush() {
+            const content = inline ? line : line.trim();
+            if (content) blocks.push(content);
+            line = '';
         }
 
-        // 降级使用 navigator.clipboard
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(() => {
-                showNotification('✅ 已复制到剪贴板！', 'success');
-            }).catch(() => {
-                showModal(text);
-            });
-            return;
+        function block(text) {
+            flush();
+            if (text) blocks.push(text);
         }
 
-        // 最后降级：显示模态框供手动复制
-        showModal(text);
+        for (const el of parent.childNodes) {
+            if (el.nodeType === Node.TEXT_NODE) {
+                const text = el.textContent.replace(/\s+/g, ' ');
+                line += escapeText(text);
+                continue;
+            }
+            if (el.nodeType !== Node.ELEMENT_NODE) continue;
+            if (el.matches('noscript,script,style,button,svg,template,[hidden],.ztext-empty-paragraph')) continue;
+            if (el.matches('.ztext-math, img.ee_img, img[data-tex], .katex-display, .katex')) {
+                const math = mathSource(el);
+                if (math.block) block(math.text);
+                else line += math.text;
+                continue;
+            }
+            if (el.matches('[data-search-entity]')) {
+                line += escapeText(el.textContent);
+                continue;
+            }
+
+            switch (el.tagName) {
+                case 'BR':
+                    line = line.replace(/ +$/, '') + '  \n';
+                    break;
+                case 'IMG':
+                    line += parseImage(el);
+                    break;
+                case 'A':
+                    line += parseLink(el);
+                    break;
+                case 'SUP':
+                    if (el.dataset.url) {
+                        line += link(escapeText(el.textContent.trim() || el.dataset.text || '参考'), urlOf(el.dataset.url));
+                    } else {
+                        line += render(el, true);
+                    }
+                    break;
+                case 'B': case 'STRONG': case 'I': case 'EM': case 'S': case 'DEL': case 'STRIKE': {
+                    const marker = el.matches('b,strong') ? '**' : el.matches('i,em') ? '*' : '~~';
+                    const content = render(el);
+                    if (content) line += marker + content + marker;
+                    break;
+                }
+                case 'CODE': {
+                    const text = el.textContent;
+                    const fence = backticks(text, 1);
+                    const pad = /^[` ]|[` ]$/.test(text) ? ' ' : '';
+                    if (text) line += fence + pad + text + pad + fence;
+                    break;
+                }
+                case 'PRE':
+                    block(codeBlock(el));
+                    break;
+                case 'H1': case 'H2': case 'H3': case 'H4': case 'H5': case 'H6':
+                    block('#'.repeat(Number(el.tagName[1])) + ' ' + render(el));
+                    break;
+                case 'HR':
+                    block('---');
+                    break;
+                case 'BLOCKQUOTE':
+                    block(render(el).split('\n').map(s => s ? '> ' + s : '>').join('\n'));
+                    break;
+                case 'OL': case 'UL':
+                    block(parseList(el));
+                    break;
+                case 'TABLE':
+                    block(parseTable(el));
+                    break;
+                case 'FIGCAPTION': {
+                    const caption = render(el);
+                    if (caption) line += '  \n*' + caption + '*';
+                    break;
+                }
+                case 'P': case 'DIV': case 'FIGURE': case 'SECTION':
+                    block(render(el));
+                    break;
+                default:
+                    line += render(el, true);
+            }
+        }
+        flush();
+        return blocks.join('\n\n');
     }
 
-    /**
-     * 显示通知
-     */
-    function showNotification(message, type = 'success') {
-        const notification = document.createElement('div');
-        notification.textContent = message;
+    function sourceUrl(item) {
+        if (isPost) return location.origin + location.pathname;
+        const selector = 'meta[itemprop="url"][content*="/answer/"], .ContentItem-time a[href*="/answer/"]';
+        const permalink = item.querySelector(selector);
+        const path = urlOf(permalink?.content || permalink?.href).match(/^https:\/\/www\.zhihu\.com(\/(?:question\/\d+\/)?answer\/\d+)\b/);
+        if (path) return location.origin + path[1];
 
-        const bgColor = type === 'success' ? '#10b981' : '#ef4444';
-
-        Object.assign(notification.style, {
-            position: 'fixed',
-            top: '130px',
-            right: '20px',
-            zIndex: '10000',
-            padding: '12px 20px',
-            background: bgColor,
-            color: 'white',
-            borderRadius: '8px',
-            fontSize: '14px',
-            fontWeight: '500',
-            boxShadow: `0 4px 15px ${bgColor}66`,
-            fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-            opacity: '0',
-            transform: 'translateX(20px)',
-            transition: 'all 0.3s ease',
-        });
-
-        document.body.appendChild(notification);
-
-        // 动画显示
-        requestAnimationFrame(() => {
-            notification.style.opacity = '1';
-            notification.style.transform = 'translateX(0)';
-        });
-
-        // 自动消失
-        setTimeout(() => {
-            notification.style.opacity = '0';
-            notification.style.transform = 'translateX(20px)';
-            setTimeout(() => notification.remove(), 300);
-        }, CONFIG.notificationDuration);
+        const question = location.pathname.match(/^\/question\/(\d+)/)?.[1];
+        let id = item.getAttribute('name') || item.dataset.answerId;
+        if (!id && item.dataset.zop) {
+            // 有些回答 ID 超过 Number 的安全范围。
+            try {
+                id = JSON.parse(item.dataset.zop)?.itemId;
+            } catch {
+                throw new Error('无法识别回答链接，请刷新后重试');
+            }
+            if (typeof id === 'number' && !Number.isSafeInteger(id)) return '';
+        }
+        if (!/^\d+$/.test(id)) return '';
+        return location.origin + (question ? '/question/' + question : '') + '/answer/' + id;
     }
 
-    /**
-     * 显示模态框（降级方案）
-     */
-    function showModal(content) {
-        const overlay = document.createElement('div');
-        Object.assign(overlay.style, {
-            position: 'fixed',
-            top: '0',
-            left: '0',
-            right: '0',
-            bottom: '0',
-            background: 'rgba(0,0,0,0.5)',
-            zIndex: '10000',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-        });
+    function coverUrl(item, title, body) {
+        const cover = item.querySelector('img.Post-TitleImage, .Post-TitleImage img');
+        const picture = item.previousElementSibling?.querySelector('picture img');
+        const meta = item.querySelector(':scope > meta[itemprop="image"]')?.content;
+        const url = imageUrl(cover) || (picture?.alt === title && imageUrl(picture)) || urlOf(meta);
+        if (!url || !/^https?:/.test(url)) return '';
+        const key = src => src.match(/(?:v2-)?[a-f\d]{32}/i)?.[0] || src;
+        const first = body.querySelector('img');
+        return first && key(imageUrl(first)) === key(url) ? '' : url;
+    }
 
-        const modal = document.createElement('div');
-        Object.assign(modal.style, {
-            background: 'white',
-            borderRadius: '12px',
-            padding: '20px',
-            maxWidth: '80%',
-            maxHeight: '80%',
-            display: 'flex',
-            flexDirection: 'column',
-            boxShadow: '0 20px 60px rgba(0,0,0,0.3)',
-        });
+    function convertToMarkdown(item) {
+        const body = item.querySelector(bodySelector);
+        if (!body) throw new Error('正文尚未加载，请稍后再试');
+        const collapsed = body.closest('.is-collapsed, .RichContent-inner--collapsed');
+        if (collapsed || body.closest('.RichContent')?.querySelector('.ContentItem-expandButton')) {
+            throw new Error('请先展开全文');
+        }
+        const content = render(body);
+        if (!content) throw new Error('未找到可复制的正文');
 
-        modal.innerHTML = `
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                <h3 style="margin: 0; font-size: 18px;">📄 Markdown 内容</h3>
-                <button id="modal-close" style="background: none; border: none; font-size: 24px; cursor: pointer; padding: 5px; color: #666;">&times;</button>
-            </div>
-            <textarea id="modal-textarea" readonly style="
-                flex: 1;
-                width: 600px;
-                height: 400px;
-                font-family: 'Monaco', 'Menlo', 'Consolas', monospace;
-                font-size: 13px;
-                padding: 12px;
-                border: 1px solid #e5e7eb;
-                border-radius: 8px;
-                resize: none;
-                line-height: 1.5;
-            ">${content}</textarea>
-            <button id="modal-copy" style="
-                margin-top: 15px;
-                padding: 12px 24px;
-                background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-                color: white;
-                border: none;
-                border-radius: 8px;
-                cursor: pointer;
-                font-size: 14px;
-                font-weight: 500;
-            ">复制全部内容</button>
-        `;
+        const heading = isPost ? item.querySelector('.Post-Title') : document.querySelector('.QuestionHeader-title');
+        const title = heading?.textContent.trim() || document.title.replace(/\s*-\s*知乎$/, '').trim();
+        const parts = [];
+        if (title) parts.push('# ' + escapeText(title));
+        if (isPost) {
+            const cover = coverUrl(item, title, body);
+            if (cover) parts.push('!' + link('封面', cover));
+        }
+        parts.push(content);
 
-        overlay.appendChild(modal);
-        document.body.appendChild(overlay);
+        const profile = item.querySelector('.AuthorInfo-head .UserLink-link');
+        const author = profile || item.querySelector('.AuthorInfo-name');
+        const name = author?.textContent.replace(/\u200b/g, '').trim();
+        const url = sourceUrl(item);
+        const credits = [];
+        if (name) credits.push('作者：' + link(escapeText(name), urlOf(profile?.getAttribute('href'))));
+        if (url) credits.push(link('查看原文', url));
+        if (credits.length) parts.push('---', credits.join(' · '));
+        return parts.join('\n\n');
+    }
 
-        // 事件绑定
-        document.getElementById('modal-close').onclick = () => overlay.remove();
-        overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+    const style = document.createElement('style');
+    style.textContent = `
+        .zhmd-copy {
+            display: inline-flex; align-items: center; vertical-align: middle;
+            margin-inline-start: 10px; padding: 3px 7px; border-radius: 5px;
+            border: 0; color: #1772f6; background: transparent;
+            font: 500 13px/20px system-ui, sans-serif; cursor: pointer; white-space: nowrap;
+        }
+        .zhmd-copy:hover, .zhmd-copy:focus-visible { background: rgba(23,114,246,.09); }
+        .zhmd-copy[data-post] {
+            position: fixed; right: 24px; bottom: 84px; z-index: 98;
+            padding: 7px 13px; color: white; background: #1772f6;
+            border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.12);
+        }
+        .zhmd-copy[data-post]:hover:not([data-state]) { background: #065ed2; }
+        .zhmd-copy[data-state=ok] { color: #008353; background: #e3f7ee; }
+        .zhmd-copy[data-state=error] { color: #b13c22; background: #fff0ea; }
+        html[data-theme=dark] .zhmd-copy:not([data-post]):not([data-state]) { color: #78b7ff; }
+        .zhmd-dialog {
+            max-width: min(620px, 86vw); padding: 18px; border: none; border-radius: 12px;
+            margin: auto; color-scheme: light dark; color: CanvasText; background: Canvas;
+        }
+        .zhmd-dialog::backdrop { background: rgba(0,0,0,.38); }
+        .zhmd-dialog textarea {
+            width: min(580px, 78vw); height: 50vh; display: block; padding: 10px;
+            border: 1px solid #999; border-radius: 6px; margin-top: 12px;
+            font: 14px/1.5 monospace; box-sizing: border-box; color: inherit; background: inherit;
+        }
+        .zhmd-dialog button { float: right; color: #1772f6; cursor: pointer; margin-left: 14px; }
+    `;
+    document.head.append(style);
 
-        document.getElementById('modal-copy').onclick = () => {
-            const textarea = document.getElementById('modal-textarea');
-            textarea.select();
-            document.execCommand('copy');
-            const btn = document.getElementById('modal-copy');
-            btn.textContent = '✅ 已复制！';
-            btn.style.background = '#10b981';
-            setTimeout(() => {
-                btn.textContent = '复制全部内容';
-                btn.style.background = 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)';
-            }, 1500);
+    function manualCopy(markdown) {
+        const dialog = document.createElement('dialog');
+        dialog.className = 'zhmd-dialog';
+        dialog.setAttribute('aria-label', '手动复制 Markdown');
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.textContent = '关闭';
+        close.onclick = () => dialog.close();
+        const area = document.createElement('textarea');
+        area.readOnly = true;
+        area.value = markdown;
+        area.setAttribute('aria-label', 'Markdown');
+        dialog.append(close, '自动复制失败，请手动复制下方内容', area);
+        dialog.onclose = () => dialog.remove();
+        document.body.append(dialog);
+        dialog.showModal();
+        area.focus();
+        area.select();
+    }
+
+    function addButton(item) {
+        if (item.querySelector('.zhmd-copy')) return;
+        const body = item.querySelector(bodySelector);
+        if (!body) return;
+        const button = document.createElement('button');
+        button.className = 'zhmd-copy';
+        button.type = 'button';
+        button.setAttribute('aria-live', 'polite');
+        const label = '复制 Markdown';
+        button.textContent = label;
+        let timer;
+        function feedback(message, state) {
+            clearTimeout(timer);
+            button.textContent = message;
+            button.dataset.state = state;
+            timer = setTimeout(() => {
+                button.textContent = label;
+                delete button.dataset.state;
+            }, 2400);
+        }
+
+        button.onclick = async event => {
+            event.stopPropagation();
+            let markdown;
+            try {
+                markdown = convertToMarkdown(item);
+            } catch (error) {
+                feedback(error.message, 'error');
+                return;
+            }
+            try {
+                if (typeof GM_setClipboard === 'function') {
+                    await GM_setClipboard(markdown, 'text');
+                } else {
+                    await navigator.clipboard.writeText(markdown);
+                }
+                feedback('已复制', 'ok');
+            } catch {
+                manualCopy(markdown);
+            }
         };
-    }
 
-    // ==================== 初始化 ====================
-
-    function init() {
-        // 避免重复创建
-        if (document.getElementById('zhihu-to-markdown-btn')) {
-            return;
+        const header = item.querySelector('.AuthorInfo-head');
+        if (isPost) {
+            button.dataset.post = '';
+            item.append(button);
+        } else if (header) {
+            header.append(button);
+        } else {
+            body.closest('.RichContent-inner').before(button);
         }
-        createButton();
     }
 
-    // 页面加载完成后初始化
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', init);
-    } else {
-        init();
-    }
-
+    document.querySelectorAll(itemSelector).forEach(addButton);
+    const observer = new MutationObserver(records => {
+        const items = new Set();
+        for (const record of records) {
+            for (const node of record.addedNodes) {
+                if (node.nodeType !== Node.ELEMENT_NODE || node.matches('.zhmd-copy')) continue;
+                const item = node.closest(itemSelector);
+                if (!item) {
+                    node.querySelectorAll(itemSelector).forEach(el => items.add(el));
+                } else if (!node.parentElement?.closest(bodySelector)) {
+                    items.add(item);
+                }
+            }
+        }
+        items.forEach(addButton);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
 })();
