@@ -62,6 +62,11 @@
         if (el.matches('.RichContent-EntityWord') || /^https?:\/\/(zhida|www)\.zhihu\.com\/search\b/.test(url)) {
             return text;
         }
+        if (state.fullText && card) {
+            const tag = el.querySelector('.tag')?.textContent.trim() || '链接';
+            const label = el.dataset.text?.trim();
+            return { quote: `> **[${escapeText(tag)}]** ${link(label ? escapeText(label) : text, url)}` };
+        }
         return link(text, url);
     }
 
@@ -243,9 +248,12 @@
                     line += imageMarkdown(state, src, escapeText(el.alt || ''), displayed);
                     break;
                 }
-                case 'A':
-                    line += parseLink(el, state);
+                case 'A': {
+                    const parsed = parseLink(el, state);
+                    if (parsed.quote) block(parsed.quote);
+                    else line += parsed;
                     break;
+                }
                 case 'SUB': case 'SUP': {
                     if (el.matches('sup[data-url], sup[data-text], sup[data-draft-type="reference"]')) {
                         const mark = reference(el, state);
@@ -400,13 +408,14 @@
         const author = profile || item.querySelector('.AuthorInfo-name');
         const name = author?.textContent.replace(/\u200b/g, '').trim();
         const state = {
+            fullText: !excerpt && mode !== 'body',
             url: sourceUrl(item),
             notes: new Map(),
             images: mode === 'zip' ? new Map() : null,
             missingImages: 0, missingMath: 0, posters: 0, online: 0,
         };
         const parts = [];
-        if (!excerpt && mode !== 'body') {
+        if (state.fullText) {
             if (title) parts.push('# ' + escapeText(title));
             if (isPost) {
                 const cover = coverUrl(item, title, body);
@@ -419,9 +428,16 @@
         for (const [note, index] of state.notes) parts.push(`[^${index}]: ${note}`);
 
         const credits = [];
+        if (state.url) credits.push('原文链接：' + link(state.url, state.url));
         if (name) credits.push('作者：' + link(escapeText(name), urlOf(profile?.getAttribute('href'))));
-        if (state.url) credits.push(link('查看原文', state.url));
-        if (mode !== 'body' && credits.length) parts.push('---', credits.join(' · '));
+        if (state.fullText) {
+            const time = item.querySelector('.ContentItem-time.full')
+                || item.querySelector('.ContentItem-time[role="button"]')
+                || item.querySelector('.ContentItem-time');
+            const stamp = time?.textContent.replace(/\s+/g, ' ').trim();
+            if (stamp) credits.push('时间：' + stamp);
+        }
+        if (mode !== 'body' && credits.length) parts.push('---', credits.join('  \n'));
         const base = !isPost && name ? title + ' - ' + name : title;
         const filename = Array.from(base.replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' '))
             .slice(0, 60).join('').trim().replace(/[. ]+$/, '') || '知乎';
@@ -515,7 +531,7 @@
     style.textContent = `
         .zhmd {
             display: inline-flex; align-items: center; vertical-align: middle;
-            margin-inline-start: 10px; color: #646e7a; width: 130px;
+            margin-inline-start: 10px; color: var(--MapInfoSub, #8491a5); width: 130px;
             flex: 0 1 130px; min-width: 60px; container-type: inline-size;
             font: 14px/1.5 system-ui, sans-serif;
         }
@@ -525,24 +541,29 @@
             border: 0; padding: 0; white-space: nowrap; text-align: left;
         }
         .zhmd button { height: 32px; }
-        .zhmd button:hover, .zhmd button:focus-visible { color: #1772f6; }
+        .zhmd-copy { display: inline-flex; align-items: center; gap: 6px; }
+        .zhmd-copy svg { flex: none; }
+        .zhmd-more[aria-expanded=true]::after { transform: translateY(1px) rotate(225deg); }
         .zhmd .zhmd-more { width: 22px; text-align: center; }
         .zhmd-more::after {
             content: ''; display: inline-block; height: 5px; width: 5px;
             border-right: 1.5px solid; border-bottom: 1.5px solid;
             transform: translateY(-3px) rotate(45deg);
         }
-        .zhmd-copy[data-state=ok] { color: #008353; }
-        .zhmd-copy[data-state=error] { color: #b13c22; }
         .zhmd-copy:disabled { cursor: progress; }
-        @container (width < 125px) {
-            .zhmd-copy:not([data-state]) { font-size: 0; }
-            .zhmd-copy:not([data-state])::before { content: 'Markdown'; font: 14px system-ui; }
+        .zhmd-copy[aria-busy=true] svg { display: none; }
+        .zhmd-copy[aria-busy=true]::before {
+            content: ''; width: 16px; height: 16px; box-sizing: border-box;
+            border: 2px solid currentColor; border-right-color: transparent;
+            border-radius: 50%; animation: zhmd-spin .8s linear infinite;
         }
-        @container (width < 95px) {
-            .zhmd-copy:not([data-state])::before { content: 'MD'; }
-            .zhmd .zhmd-more { width: 18px; }
-            .zhmd-copy[data-state] { font-size: 12px; }
+        @keyframes zhmd-spin { to { transform: rotate(360deg); } }
+        @container (width < 120px) {
+            .zhmd-copy span { font-size: 0; }
+            .zhmd-copy span::before { content: 'MD'; font: 14px system-ui; }
+        }
+        @container (width < 70px) {
+            .zhmd-copy span { display: none; }
         }
         .zhmd-menu, .zhmd-dialog, .zhmd-status {
             margin: 0; border: 1px solid #8883; border-radius: 9px;
@@ -558,6 +579,18 @@
         .zhmd-status {
             position: fixed; inset: auto auto 72px 50%; transform: translateX(-50%);
             padding: 9px 15px; max-width: 86vw; width: max-content; z-index: 9999;
+            display: flex; align-items: center; gap: 8px; pointer-events: none;
+            opacity: 0; visibility: hidden; transition: opacity .15s, visibility 0s .15s;
+        }
+        .zhmd-status.visible { opacity: 1; visibility: visible; transition-delay: 0s; }
+        .zhmd-status svg { flex: none; }
+        .zhmd-status[data-kind=success] svg { color: #16a36b; }
+        .zhmd-status[data-kind=warning] svg { color: #d68b14; }
+        .zhmd-status[data-kind=error] svg { color: #e45353; }
+        .zhmd-status[data-kind=progress] svg { animation: zhmd-spin .8s linear infinite; }
+        @media (prefers-reduced-motion: reduce) {
+            .zhmd-status { transition: none; }
+            .zhmd-status[data-kind=progress] svg, .zhmd-copy[aria-busy=true]::before { animation: none; }
         }
         .zhmd-dialog { margin: auto; max-width: min(620px, 86vw); padding: 18px; }
         .zhmd-dialog::backdrop { background: rgba(0,0,0,.38); }
@@ -567,7 +600,7 @@
             font: 14px/1.5 monospace; box-sizing: border-box; color: inherit; background: inherit;
         }
         .zhmd-dialog button { float: right; color: #1772f6; cursor: pointer; margin-left: 14px; }
-        html[data-theme=dark] .zhmd { color: #aab2c0; }
+        html[data-theme=dark] .zhmd { color: var(--MapInfoSub, #929aab); }
         html[data-theme=dark] :is(.zhmd-menu,.zhmd-dialog,.zhmd-status) { background: #252932; color: #eee; }
     `;
     document.head.append(style);
@@ -595,12 +628,23 @@
     const status = document.createElement('div');
     status.className = 'zhmd-status';
     status.setAttribute('role', 'status');
+    status.innerHTML = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path/></svg><span></span>';
+    document.body.append(status);
+    const icons = {
+        success: 'M4 12l5 5L20 6',
+        warning: 'M12 3L2 21h20Z M12 9v5 M12 17v.1',
+        error: 'M5 5l14 14 M19 5L5 19',
+        progress: 'M12 3a9 9 0 1 1-9 9',
+    };
     let statusTimer;
-    function notify(message, duration = 4000) {
+    function notify(message, kind = 'success') {
         clearTimeout(statusTimer);
-        status.textContent = message;
-        document.body.append(status);
-        statusTimer = setTimeout(() => status.remove(), duration);
+        status.dataset.kind = kind;
+        status.querySelector('path').setAttribute('d', icons[kind]);
+        status.querySelector('span').textContent = message;
+        status.classList.add('visible');
+        const duration = { success: 1800, warning: 6500, error: 4000 }[kind];
+        if (duration) statusTimer = setTimeout(() => status.classList.remove('visible'), duration);
     }
 
     async function perform(item, mode, range) {
@@ -609,20 +653,18 @@
         const more = item.querySelector('.zhmd-more');
         more.disabled = true;
         button.disabled = true;
-        clearTimeout(button.feedbackTimer);
-        const label = '复制 Markdown';
-        let outcome = '';
-        status.remove();
+        let outcome;
+        status.classList.remove('visible');
         try {
             const result = convertToMarkdown(item, mode, range);
             if (mode === 'zip') {
-                button.textContent = '打包中';
-                button.dataset.state = 'busy';
-                await saveZip(result, notify);
-                outcome = '已打包';
+                button.setAttribute('aria-busy', 'true');
+                notify('正在打包 Markdown 和图片', 'progress');
+                await saveZip(result, message => notify(message, 'progress'));
+                outcome = 'Markdown 和图片已打包';
             } else if (mode === 'file') {
                 download(new Blob([result.markdown], { type: 'text/markdown;charset=utf-8' }), result.filename + '.md');
-                outcome = '已导出';
+                outcome = 'Markdown 已导出';
             } else {
                 try {
                     if (typeof GM_setClipboard === 'function') await GM_setClipboard(result.markdown, 'text');
@@ -631,24 +673,18 @@
                     manualCopy(result.markdown, warnings(result.state));
                     return;
                 }
-                outcome = '已复制';
+                outcome = mode === 'selection' ? '选区已复制为Markdown'
+                    : mode === 'body' ? '正文已复制为Markdown' : '全文已复制为Markdown';
             }
             const warning = warnings(result.state);
-            if (warning) notify(outcome + '，' + warning, 6500);
-            else if (mode === 'selection' || mode === 'zip') notify(outcome, 1800);
+            if (warning) notify(outcome + '，' + warning, 'warning');
+            else notify(outcome);
         } catch (error) {
-            notify(error.message);
-            outcome = '未完成';
+            notify(error.message, 'error');
         } finally {
             button.disabled = false;
             more.disabled = false;
-            button.textContent = outcome || label;
-            if (outcome) button.dataset.state = outcome === '未完成' ? 'error' : 'ok';
-            else delete button.dataset.state;
-            button.feedbackTimer = setTimeout(() => {
-                button.textContent = label;
-                delete button.dataset.state;
-            }, 2000);
+            button.removeAttribute('aria-busy');
         }
     }
 
@@ -657,11 +693,32 @@
     menu.popover = 'auto';
     document.body.append(menu);
 
-    function openMenu(item, trigger, range) {
+    let activeTrigger;
+    let hideTimer;
+    function keepMenu() {
+        clearTimeout(hideTimer);
+    }
+    function scheduleHide() {
+        keepMenu();
+        hideTimer = setTimeout(() => menu.hidePopover(), 250);
+    }
+    menu.onmouseenter = keepMenu;
+    menu.onmouseleave = scheduleHide;
+    menu.onbeforetoggle = event => {
+        if (event.newState === 'closed') {
+            keepMenu();
+            activeTrigger?.setAttribute('aria-expanded', 'false');
+            activeTrigger = null;
+        }
+    };
+
+    function openMenu(item, trigger, range, keyboard = false) {
+        keepMenu();
+        if (activeTrigger) menu.hidePopover();
         menu.replaceChildren();
         const actions = [
-            ['body', '仅复制正文'], ['selection', '复制选中内容'],
-            ['file', '下载 Markdown'], ['zip', '下载 Markdown 和图片'],
+            ['body', '仅复制正文'], ['selection', '复制选区'],
+            ['file', '下载全文'], ['zip', '下载全文和图片'],
         ];
         for (const [mode, label] of actions) {
             const option = document.createElement('button');
@@ -675,18 +732,17 @@
             menu.append(option);
         }
         menu.showPopover();
+        activeTrigger = trigger;
         trigger.setAttribute('aria-expanded', 'true');
-        menu.ontoggle = () => {
-            if (!menu.matches(':popover-open')) {
-                trigger.setAttribute('aria-expanded', 'false');
-                menu.replaceChildren();
-            }
-        };
-        const rect = trigger.getBoundingClientRect();
-        const top = rect.bottom + menu.offsetHeight + 8 < innerHeight ? rect.bottom + 4 : rect.top - menu.offsetHeight - 4;
-        menu.style.top = Math.max(4, top) + 'px';
+        const rect = trigger.parentElement.getBoundingClientRect();
+        const height = menu.offsetHeight;
+        const above = rect.top >= height + 8 || rect.top > innerHeight - rect.bottom;
+        const nearest = menu.firstElementChild;
+        if (above) menu.replaceChildren(...Array.from(menu.children).reverse());
+        const top = above ? rect.top - height - 4 : rect.bottom + 4;
+        menu.style.top = Math.max(4, Math.min(top, innerHeight - height - 4)) + 'px';
         menu.style.left = Math.max(4, Math.min(rect.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 4)) + 'px';
-        menu.querySelector('button').focus({ preventScroll: true });
+        if (keyboard) nearest.focus({ preventScroll: true });
     }
 
     function addButton(item) {
@@ -703,10 +759,12 @@
         const button = document.createElement('button');
         button.className = 'zhmd-copy';
         button.type = 'button';
-        button.title = '复制 Markdown';
-        button.setAttribute('aria-live', 'polite');
-        button.textContent = '复制 Markdown';
-        button.onclick = () => perform(item, 'copy');
+        button.setAttribute('aria-label', '复制 Markdown');
+        button.innerHTML = `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M7.024 3.75c0-.966.784-1.75 1.75-1.75h10.477c.966 0 1.75.783 1.75 1.75v11.498a1.75 1.75 0 0 1-1.75 1.75H8.774a1.75 1.75 0 0 1-1.75-1.75V3.75Zm1.75-.25a.25.25 0 0 0-.25.25v11.498c0 .139.112.25.25.25h10.477a.25.25 0 0 0 .25-.25V3.75a.25.25 0 0 0-.25-.25H8.774Z"/><path d="M5.5 7.5H3.75a.25.25 0 0 0-.25.25v11.498c0 .139.112.25.25.25h10.008a.25.25 0 0 0 .25-.25V17.5h1.5v1.998a1.75 1.75 0 0 1-1.75 1.75H3.75A1.75 1.75 0 0 1 2 19.498V7.75C2 6.784 2.784 6 3.75 6H5.5v1.5Z"/></svg><span>Markdown</span>`;
+        button.onclick = () => {
+            menu.hidePopover();
+            perform(item, 'copy');
+        };
         const more = document.createElement('button');
         more.type = 'button';
         more.className = 'zhmd-more';
@@ -714,13 +772,21 @@
         more.setAttribute('aria-expanded', 'false');
         let range;
         let closing;
+        controls.onpointerenter = event => {
+            if (event.pointerType !== 'mouse' || more.disabled) return;
+            keepMenu();
+            if (activeTrigger !== more) openMenu(item, more, selectionIn(item.querySelector(bodySelector)));
+        };
+        controls.onpointerleave = () => {
+            if (activeTrigger === more) scheduleHide();
+        };
         more.onpointerdown = () => {
             closing = more.getAttribute('aria-expanded') === 'true';
             range = selectionIn(item.querySelector(bodySelector));
         };
-        more.onclick = () => {
+        more.onclick = event => {
             if (closing || more.getAttribute('aria-expanded') === 'true') menu.hidePopover();
-            else openMenu(item, more, range || selectionIn(item.querySelector(bodySelector)));
+            else openMenu(item, more, range || selectionIn(item.querySelector(bodySelector)), !event.detail);
             closing = false;
             range = null;
         };

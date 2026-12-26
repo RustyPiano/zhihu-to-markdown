@@ -10,16 +10,16 @@ The demo uses an excerpt from [一隅认知’s article on golden-section search
 
 ## Usage
 
-Install [Tampermonkey](https://www.tampermonkey.net/), choose one of the installation links above, then reload Zhihu. Expand the answer you want to save. Click **复制 Markdown** in its action bar and paste into your editor. On narrow bars the button reads **Markdown** or **MD**.
+Install [Tampermonkey](https://www.tampermonkey.net/), choose one of the installation links above, then reload Zhihu. Expand the answer you want to save. Click **Markdown** in its action bar and paste into your editor.
 
-The arrow opens four actions.
+Hover over the controls or click the arrow to open the menu.
 
 | Action | Result |
 | --- | --- |
 | 仅复制正文 | Copy only the body, without the title, cover or source line. |
-| 复制选中内容 | Copy a selection from one article or answer with attribution. The shortcut is `Alt+Shift+M` or `⌥⇧M` on macOS. |
-| 下载 Markdown | Download a Markdown file with online image links. |
-| 下载 Markdown 和图片 | Download a ZIP. Keep the Markdown file and the `images` directory together after extraction. |
+| 复制选区 | Copy a selection from one article or answer with attribution. The shortcut is `Alt+Shift+M` or `⌥⇧M` on macOS. |
+| 下载全文 | Download a Markdown file with online image links. |
+| 下载全文和图片 | Download a ZIP. Keep the Markdown file and the `images` directory together after extraction. |
 
 If the clipboard is unavailable, copy the selected text from the dialog manually. If you already have the script, update it through your script manager.
 
