@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { after, before, test } from 'node:test';
 import { chromium, webkit } from 'playwright';
 
@@ -59,9 +60,9 @@ test('问题描述、其他回答和新加载的回答相互独立', async t => 
     const id = '1999999999999999999';
     const page = await open(t, answerUrl, `<h1 class="QuestionHeader-title">如何计算？</h1>
         <div class="RichText ztext">问题描述</div>${answer(4, '甲')}${answer(23, '乙')}`);
-    assert.equal(await copy(page, 1), `# 如何计算？\n\n乙\n\n---\n\n作者：[作者23](https://www.zhihu.com/people/a23) · [查看原文](${answerUrl})`);
+    assert.equal(await copy(page, 1), `# 如何计算？\n\n乙\n\n---\n\n原文链接：[${answerUrl}](${answerUrl})  \n作者：[作者23](https://www.zhihu.com/people/a23)`);
     await page.evaluate(html => document.body.insertAdjacentHTML('beforeend', html), answer(id, '丙'));
-    assert.match(await copy(page, 2), new RegExp('丙[\\s\\S]*作者' + id + '.*answer/' + id));
+    assert.match(await copy(page, 2), new RegExp('丙[\\s\\S]*answer/' + id + '[\\s\\S]*作者' + id));
     assert.equal(await page.locator(button).count(), 3);
 });
 
@@ -82,6 +83,7 @@ test('专栏头图、作者、正文图片和干净的原文链接', async t => 
         src="data:image/gif;base64,AAAA" data-original="//pic.zhimg.com/original.jpg"
         data-actualsrc="//pic.zhimg.com/small.jpg"><figcaption>曲线</figcaption></figure>`,
         `<meta itemprop="image" content="https://pic.zhimg.com/cover.jpg">
+         <div class="ContentItem-time" role="button">编辑于 2026-06-30 22:25<span>・广东</span></div>
          <div class="AuthorInfo-head"><a class="UserLink-link" href="//www.zhihu.com/people/a">甲</a></div>`);
     assert.equal(await copy(page), `# 示例
 
@@ -91,7 +93,7 @@ test('专栏头图、作者、正文图片和干净的原文链接', async t => 
 
 ---
 
-作者：[甲](https://www.zhihu.com/people/a) · [查看原文](${articleUrl})`);
+原文链接：[${articleUrl}](${articleUrl})  \n作者：[甲](https://www.zhihu.com/people/a)  \n时间：编辑于 2026-06-30 22:25・广东`);
 });
 
 test('头图与正文首图相同时只保留正文图片', async t => {
@@ -128,7 +130,7 @@ test('链接卡片去掉中转，搜索词保留文本，链接和正文转义',
     const page = await article(t, `<div class="RichText-LinkCardContainer"><a class="LinkCard" data-text="文章"
         href="https://link.zhihu.com/?target=https%3A%2F%2Fexample.com%2Fa%28b%29">其他文字</a></div>
         <p><a href="https://www.zhihu.com/search?q=z">搜索词</a><br><a href="javascript:void(0)">文本</a> [x]*</p>`);
-    assert.ok((await copy(page)).includes('[文章](https://example.com/a%28b%29)\n\n搜索词  \n文本 \\[x\\]\\*'));
+    assert.ok((await copy(page)).includes('> **[链接]** [文章](https://example.com/a%28b%29)\n\n搜索词  \n文本 \\[x\\]\\*'));
 });
 
 test('剪贴板拒绝时只显示纯文本，支持键盘退出', async t => {
@@ -148,7 +150,7 @@ test('官方永久链接优先于页面地址和作者主页', async t => {
             <meta itemprop="url" content="${answerUrl}?source=feed">
             <div class="RichContent-inner"><span class="RichText ztext">内容</span></div>
         </div>`);
-    assert.equal(await copy(page), `内容\n\n---\n\n[查看原文](${answerUrl})`);
+    assert.equal(await copy(page), `内容\n\n---\n\n原文链接：[${answerUrl}](${answerUrl})`);
 });
 
 test('跨行和跨列的表格保持列位置', async t => {
@@ -234,21 +236,25 @@ test('工具栏延迟挂载不重复，正文模式排除头尾，普通下载�
     assert.equal(await page.evaluate(() => window.copied), '正文');
     const [file] = await Promise.all([page.waitForEvent('download'), menuAction(page, '下载 Markdown')]);
     assert.equal(file.suggestedFilename(), '示例.md');
-    assert.equal(await readFile(await file.path(), 'utf8'), await copy(page));
+    assert.equal(await readFile(await file.path(), 'utf8'),
+        `# 示例\n\n![封面](https://zhuanlan.zhihu.com/one.jpg)\n\n正文\n\n---\n\n[查看原文](${articleUrl})`);
     assert.equal(await page.evaluate(() => window.requested), undefined);
 });
 
 test('菜单与快捷键复制选区，保留行内格式和来源，不复制其他段落', async t => {
-    const page = await article(t, '<p>前文<b>重点</b> <span class="ztext-math" data-tex="x^2">图形</span></p><p>尾段</p>');
+    const page = await article(t, '<p>前文<b>重点</b> <span class="ztext-math" data-tex="x^2">图形</span></p><p>尾段</p>',
+        '<div class="AuthorInfo-head"><a class="UserLink-link" href="//www.zhihu.com/people/a">甲</a></div>'
+        + '<div class="ContentItem-time">编辑于 2026-06-30 22:25・广东</div>');
+    const footer = `\n\n---\n\n原文链接：[${articleUrl}](${articleUrl})  \n作者：[甲](https://www.zhihu.com/people/a)`;
     await page.evaluate(() => {
         const selection = window.getSelection();
         selection.setBaseAndExtent(document.querySelector('b').firstChild, 0, document.querySelector('.ztext-math').firstChild, 1);
     });
     await menuAction(page, '复制选中内容');
-    assert.equal(await page.evaluate(() => window.copied), '**重点** $x^2$\n\n---\n\n[查看原文](' + articleUrl + ')');
+    assert.equal(await page.evaluate(() => window.copied), '**重点** $x^2$' + footer);
     await page.evaluate(() => window.getSelection().selectAllChildren(document.querySelector('b')));
     await page.keyboard.press('Alt+Shift+KeyM');
-    assert.match(await page.evaluate(() => window.copied), /^\*\*重点\*\*\n\n---/);
+    assert.equal(await page.evaluate(() => window.copied), '**重点**' + footer);
 });
 
 test('多个回答之间的选区不会误复制', async t => {
@@ -278,7 +284,8 @@ test('离线包校验文件，重复图片只请求一次，保留普通链接�
     assert.equal(file.suggestedFilename(), '示例.zip');
     const zip = await file.path();
     execFileSync('unzip', ['-t', zip]);
-    const md = execFileSync('unzip', ['-p', zip, '*.md'], { encoding: 'utf8' });
+    // Git for Windows 的 unzip 会先展开工作目录中的 *.md。
+    const md = execFileSync('unzip', ['-p', zip, '*.md'], { encoding: 'utf8', cwd: dirname(zip) });
     assert.equal(md.match(/!\[\]\(images\/001.png\)/g).length, 2);
     assert.ok(md.includes('[图源](' + src + ')') && md.includes('\n' + src + '\n'));
     assert.ok(md.includes('https://pic2.zhimg.com/b.jpg'));
@@ -289,4 +296,16 @@ test('离线包校验文件，重复图片只请求一次，保留普通链接�
         [[src, true, 'error'], ['https://pic2.zhimg.com/b.jpg', true, 'error'],
             ['https://pic3.zhimg.com/b.jpg', true, 'error'], ['https://pic3.zhimg.com/small.png', true, 'error']]);
     assert.match(await page.locator('.zhmd-status').innerText(), /2 张图片保留在线链接/);
+});
+
+test('仅全文复制为卡片添加引用和类型标签', async t => {
+    const page = await article(t, ['回答', '文字', '链接'].map(tag =>
+        `<a class="LinkCard" data-text="标题" href="/p/321"><span class="tag">${tag}</span></a>`
+    ).join(''));
+    const md = await copy(page);
+    const target = '[标题](https://zhuanlan.zhihu.com/p/321)';
+    assert.ok(md.includes(['回答', '文字', '链接'].map(tag => `> **[${tag}]** ${target}`).join('\n\n')));
+    await page.evaluate(() => window.getSelection().selectAllChildren(document.querySelector('.Post-RichText')));
+    await page.keyboard.press('Alt+Shift+KeyM');
+    assert.equal(await page.evaluate(() => window.copied), target.repeat(3) + `\n\n---\n\n原文链接：[${articleUrl}](${articleUrl})`);
 });

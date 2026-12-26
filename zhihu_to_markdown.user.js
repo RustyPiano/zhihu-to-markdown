@@ -62,6 +62,11 @@
         if (el.matches('.RichContent-EntityWord') || /^https?:\/\/(zhida|www)\.zhihu\.com\/search\b/.test(url)) {
             return text;
         }
+        if (state.fullCopy && card) {
+            const tag = el.querySelector('.tag')?.textContent.trim() || '链接';
+            const label = el.dataset.text?.trim();
+            return { quote: `> **[${escapeText(tag)}]** ${link(label ? escapeText(label) : text, url)}` };
+        }
         return link(text, url);
     }
 
@@ -243,9 +248,12 @@
                     line += imageMarkdown(state, src, escapeText(el.alt || ''), displayed);
                     break;
                 }
-                case 'A':
-                    line += parseLink(el, state);
+                case 'A': {
+                    const parsed = parseLink(el, state);
+                    if (parsed.quote) block(parsed.quote);
+                    else line += parsed;
                     break;
+                }
                 case 'SUB': case 'SUP': {
                     if (el.matches('sup[data-url], sup[data-text], sup[data-draft-type="reference"]')) {
                         const mark = reference(el, state);
@@ -400,6 +408,7 @@
         const author = profile || item.querySelector('.AuthorInfo-name');
         const name = author?.textContent.replace(/\u200b/g, '').trim();
         const state = {
+            fullCopy: mode === 'copy',
             url: sourceUrl(item),
             notes: new Map(),
             images: mode === 'zip' ? new Map() : null,
@@ -419,9 +428,18 @@
         for (const [note, index] of state.notes) parts.push(`[^${index}]: ${note}`);
 
         const credits = [];
+        const multiline = state.fullCopy || excerpt;
+        if (multiline && state.url) credits.push('原文链接：' + link(state.url, state.url));
         if (name) credits.push('作者：' + link(escapeText(name), urlOf(profile?.getAttribute('href'))));
-        if (state.url) credits.push(link('查看原文', state.url));
-        if (mode !== 'body' && credits.length) parts.push('---', credits.join(' · '));
+        if (!multiline && state.url) credits.push(link('查看原文', state.url));
+        if (state.fullCopy) {
+            const time = item.querySelector('.ContentItem-time.full')
+                || item.querySelector('.ContentItem-time[role="button"]')
+                || item.querySelector('.ContentItem-time');
+            const stamp = time?.textContent.replace(/\s+/g, ' ').trim();
+            if (stamp) credits.push('时间：' + stamp);
+        }
+        if (mode !== 'body' && credits.length) parts.push('---', credits.join(multiline ? '  \n' : ' · '));
         const base = !isPost && name ? title + ' - ' + name : title;
         const filename = Array.from(base.replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' '))
             .slice(0, 60).join('').trim().replace(/[. ]+$/, '') || '知乎';
