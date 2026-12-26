@@ -52,7 +52,8 @@ function answer(id, text) {
 async function copy(page, index = 0) {
     const target = page.locator(button).nth(index);
     await target.click();
-    await target.filter({ hasText: '已复制' }).waitFor();
+    await page.locator('.zhmd-status.visible').filter({ hasText: '全文已复制为Markdown' }).waitFor();
+    assert.equal(await target.textContent(), 'Markdown');
     return page.evaluate(() => window.copied);
 }
 
@@ -236,6 +237,7 @@ test('工具栏延迟挂载不重复，全文模式保留头尾，普通下载�
     assert.match(await page.evaluate(() => window.copied), /^# 示例[\s\S]*正文[\s\S]*原文链接/);
     const [file] = await Promise.all([page.waitForEvent('download'), menuAction(page, '下载全文')]);
     assert.equal(file.suggestedFilename(), '示例.md');
+    assert.equal(await page.locator('.zhmd-status.visible').innerText(), 'Markdown 已导出');
     assert.equal(await readFile(await file.path(), 'utf8'),
         `# 示例\n\n![封面](https://zhuanlan.zhihu.com/one.jpg)\n\n正文\n\n---\n\n[查看原文](${articleUrl})`);
     assert.equal(await page.evaluate(() => window.requested), undefined);
@@ -251,6 +253,7 @@ test('菜单与快捷键复制选区，保留行内格式和来源，不复制�
         selection.setBaseAndExtent(document.querySelector('b').firstChild, 0, document.querySelector('.ztext-math').firstChild, 1);
     });
     await menuAction(page, '复制选区');
+    assert.equal(await page.locator('.zhmd-status.visible').innerText(), '选区已复制为Markdown');
     assert.equal(await page.evaluate(() => window.copied), '**重点** $x^2$' + footer);
     await page.evaluate(() => window.getSelection().selectAllChildren(document.querySelector('b')));
     await page.keyboard.press('Alt+Shift+KeyM');
@@ -295,7 +298,7 @@ test('离线包校验文件，重复图片只请求一次，保留普通链接�
     assert.deepEqual(await page.evaluate(() => window.requests),
         [[src, true, 'error'], ['https://pic2.zhimg.com/b.jpg', true, 'error'],
             ['https://pic3.zhimg.com/b.jpg', true, 'error'], ['https://pic3.zhimg.com/small.png', true, 'error']]);
-    assert.match(await page.locator('.zhmd-status').innerText(), /2 张图片保留在线链接/);
+    assert.match(await page.locator('.zhmd-status').innerText(), /Markdown 和图片已打包，2 张图片保留在线链接/);
 });
 
 test('仅全文复制为卡片添加引用和类型标签', async t => {
@@ -346,4 +349,30 @@ test('切换回答与点击外部同步更新箭头，向下展开时全文最�
     assert.deepEqual(await expanded(), ['false', 'true']);
     await page.mouse.click(600, 500);
     assert.deepEqual(await expanded(), ['false', 'false']);
+});
+
+test('复制成功后 Toast 自动消失，按钮保持原样', async t => {
+    const page = await article(t, '正文');
+    await copy(page);
+    const toast = page.locator('.zhmd-status');
+    assert.equal(await toast.innerText(), '全文已复制为Markdown');
+    assert.equal(await toast.getAttribute('data-kind'), 'success');
+    await toast.waitFor({ state: 'hidden' });
+    assert.equal(await page.locator(button).textContent(), 'Markdown');
+});
+
+test('打包期间显示进度，完成后恢复图标并显示成功提示', async t => {
+    const page = await article(t, '<img src="https://pic1.zhimg.com/a.png">');
+    await page.evaluate(() => {
+        window.GM_xmlhttpRequest = req => {
+            window.finishImage = () => document.createElement('canvas').toBlob(blob => req.onload({ status: 200, response: blob }));
+        };
+    });
+    await menuAction(page, '下载全文和图片');
+    await page.locator('.zhmd-status.visible[data-kind=progress]').waitFor();
+    assert.equal(await page.locator(button).getAttribute('aria-busy'), 'true');
+    assert.ok(await page.locator('.zhmd-copy svg').isHidden());
+    await Promise.all([page.waitForEvent('download'), page.evaluate(() => window.finishImage())]);
+    assert.equal(await page.locator('.zhmd-status').innerText(), 'Markdown 和图片已打包');
+    assert.ok(await page.locator('.zhmd-copy svg').isVisible());
 });

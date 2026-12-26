@@ -552,16 +552,20 @@
             border-right: 1.5px solid; border-bottom: 1.5px solid;
             transform: translateY(-3px) rotate(45deg);
         }
-        .zhmd-copy[data-state=ok] { color: #008353; }
-        .zhmd-copy[data-state=error] { color: #b13c22; }
         .zhmd-copy:disabled { cursor: progress; }
+        .zhmd-copy[aria-busy=true] svg { display: none; }
+        .zhmd-copy[aria-busy=true]::before {
+            content: ''; width: 16px; height: 16px; box-sizing: border-box;
+            border: 2px solid currentColor; border-right-color: transparent;
+            border-radius: 50%; animation: zhmd-spin .8s linear infinite;
+        }
+        @keyframes zhmd-spin { to { transform: rotate(360deg); } }
         @container (width < 120px) {
-            .zhmd-copy:not([data-state]) span { font-size: 0; }
-            .zhmd-copy:not([data-state]) span::before { content: 'MD'; font: 14px system-ui; }
+            .zhmd-copy span { font-size: 0; }
+            .zhmd-copy span::before { content: 'MD'; font: 14px system-ui; }
         }
         @container (width < 70px) {
-            .zhmd-copy:not([data-state]) span, .zhmd-copy[data-state] svg { display: none; }
-            .zhmd-copy[data-state] { font-size: 12px; }
+            .zhmd-copy span { display: none; }
         }
         .zhmd-menu, .zhmd-dialog, .zhmd-status {
             margin: 0; border: 1px solid #8883; border-radius: 9px;
@@ -577,6 +581,18 @@
         .zhmd-status {
             position: fixed; inset: auto auto 72px 50%; transform: translateX(-50%);
             padding: 9px 15px; max-width: 86vw; width: max-content; z-index: 9999;
+            display: flex; align-items: center; gap: 8px; pointer-events: none;
+            opacity: 0; visibility: hidden; transition: opacity .15s, visibility 0s .15s;
+        }
+        .zhmd-status.visible { opacity: 1; visibility: visible; transition-delay: 0s; }
+        .zhmd-status svg { flex: none; }
+        .zhmd-status[data-kind=success] svg { color: #16a36b; }
+        .zhmd-status[data-kind=warning] svg { color: #d68b14; }
+        .zhmd-status[data-kind=error] svg { color: #e45353; }
+        .zhmd-status[data-kind=progress] svg { animation: zhmd-spin .8s linear infinite; }
+        @media (prefers-reduced-motion: reduce) {
+            .zhmd-status { transition: none; }
+            .zhmd-status[data-kind=progress] svg, .zhmd-copy[aria-busy=true]::before { animation: none; }
         }
         .zhmd-dialog { margin: auto; max-width: min(620px, 86vw); padding: 18px; }
         .zhmd-dialog::backdrop { background: rgba(0,0,0,.38); }
@@ -614,12 +630,23 @@
     const status = document.createElement('div');
     status.className = 'zhmd-status';
     status.setAttribute('role', 'status');
+    status.innerHTML = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path/></svg><span></span>';
+    document.body.append(status);
+    const icons = {
+        success: 'M4 12l5 5L20 6',
+        warning: 'M12 3L2 21h20Z M12 9v5 M12 17v.1',
+        error: 'M5 5l14 14 M19 5L5 19',
+        progress: 'M12 3a9 9 0 1 1-9 9',
+    };
     let statusTimer;
-    function notify(message, duration = 4000) {
+    function notify(message, kind = 'success') {
         clearTimeout(statusTimer);
-        status.textContent = message;
-        document.body.append(status);
-        statusTimer = setTimeout(() => status.remove(), duration);
+        status.dataset.kind = kind;
+        status.querySelector('path').setAttribute('d', icons[kind]);
+        status.querySelector('span').textContent = message;
+        status.classList.add('visible');
+        const duration = { success: 1800, warning: 6500, error: 4000 }[kind];
+        if (duration) statusTimer = setTimeout(() => status.classList.remove('visible'), duration);
     }
 
     async function perform(item, mode, range) {
@@ -628,21 +655,18 @@
         const more = item.querySelector('.zhmd-more');
         more.disabled = true;
         button.disabled = true;
-        clearTimeout(button.feedbackTimer);
-        const label = 'Markdown';
-        const caption = button.querySelector('span');
-        let outcome = '';
-        status.remove();
+        let outcome;
+        status.classList.remove('visible');
         try {
             const result = convertToMarkdown(item, mode, range);
             if (mode === 'zip') {
-                caption.textContent = '打包中';
-                button.dataset.state = 'busy';
-                await saveZip(result, notify);
-                outcome = '已打包';
+                button.setAttribute('aria-busy', 'true');
+                notify('正在打包 Markdown 和图片', 'progress');
+                await saveZip(result, message => notify(message, 'progress'));
+                outcome = 'Markdown 和图片已打包';
             } else if (mode === 'file') {
                 download(new Blob([result.markdown], { type: 'text/markdown;charset=utf-8' }), result.filename + '.md');
-                outcome = '已导出';
+                outcome = 'Markdown 已导出';
             } else {
                 try {
                     if (typeof GM_setClipboard === 'function') await GM_setClipboard(result.markdown, 'text');
@@ -651,24 +675,17 @@
                     manualCopy(result.markdown, warnings(result.state));
                     return;
                 }
-                outcome = '已复制';
+                outcome = mode === 'selection' ? '选区已复制为Markdown' : '全文已复制为Markdown';
             }
             const warning = warnings(result.state);
-            if (warning) notify(outcome + '，' + warning, 6500);
-            else if (mode === 'selection' || mode === 'zip') notify(outcome, 1800);
+            if (warning) notify(outcome + '，' + warning, 'warning');
+            else notify(outcome);
         } catch (error) {
-            notify(error.message);
-            outcome = '未完成';
+            notify(error.message, 'error');
         } finally {
             button.disabled = false;
             more.disabled = false;
-            caption.textContent = outcome || label;
-            if (outcome) button.dataset.state = outcome === '未完成' ? 'error' : 'ok';
-            else delete button.dataset.state;
-            button.feedbackTimer = setTimeout(() => {
-                caption.textContent = label;
-                delete button.dataset.state;
-            }, 2000);
+            button.removeAttribute('aria-busy');
         }
     }
 
@@ -744,7 +761,6 @@
         button.className = 'zhmd-copy';
         button.type = 'button';
         button.setAttribute('aria-label', '复制 Markdown');
-        button.setAttribute('aria-live', 'polite');
         button.innerHTML = `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M7.024 3.75c0-.966.784-1.75 1.75-1.75h10.477c.966 0 1.75.783 1.75 1.75v11.498a1.75 1.75 0 0 1-1.75 1.75H8.774a1.75 1.75 0 0 1-1.75-1.75V3.75Zm1.75-.25a.25.25 0 0 0-.25.25v11.498c0 .139.112.25.25.25h10.477a.25.25 0 0 0 .25-.25V3.75a.25.25 0 0 0-.25-.25H8.774Z"/><path d="M5.5 7.5H3.75a.25.25 0 0 0-.25.25v11.498c0 .139.112.25.25.25h10.008a.25.25 0 0 0 .25-.25V17.5h1.5v1.998a1.75 1.75 0 0 1-1.75 1.75H3.75A1.75 1.75 0 0 1 2 19.498V7.75C2 6.784 2.784 6 3.75 6H5.5v1.5Z"/></svg><span>Markdown</span>`;
         button.onclick = () => {
             menu.hidePopover();
