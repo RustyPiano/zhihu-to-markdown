@@ -408,7 +408,7 @@
         const author = profile || item.querySelector('.AuthorInfo-name');
         const name = author?.textContent.replace(/\u200b/g, '').trim();
         const state = {
-            fullText: !excerpt,
+            fullText: !excerpt && mode !== 'body',
             url: sourceUrl(item),
             notes: new Map(),
             images: mode === 'zip' ? new Map() : null,
@@ -437,7 +437,7 @@
             const stamp = time?.textContent.replace(/\s+/g, ' ').trim();
             if (stamp) credits.push('时间：' + stamp);
         }
-        if (credits.length) parts.push('---', credits.join('  \n'));
+        if (mode !== 'body' && credits.length) parts.push('---', credits.join('  \n'));
         const base = !isPost && name ? title + ' - ' + name : title;
         const filename = Array.from(base.replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' '))
             .slice(0, 60).join('').trim().replace(/[. ]+$/, '') || '知乎';
@@ -673,7 +673,8 @@
                     manualCopy(result.markdown, warnings(result.state));
                     return;
                 }
-                outcome = mode === 'selection' ? '选区已复制为Markdown' : '全文已复制为Markdown';
+                outcome = mode === 'selection' ? '选区已复制为Markdown'
+                    : mode === 'body' ? '正文已复制为Markdown' : '全文已复制为Markdown';
             }
             const warning = warnings(result.state);
             if (warning) notify(outcome + '，' + warning, 'warning');
@@ -716,7 +717,7 @@
         if (activeTrigger) menu.hidePopover();
         menu.replaceChildren();
         const actions = [
-            ['copy', '复制全文'], ['selection', '复制选区'],
+            ['body', '仅复制正文'], ['selection', '复制选区'],
             ['file', '下载全文'], ['zip', '下载全文和图片'],
         ];
         for (const [mode, label] of actions) {
