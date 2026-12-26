@@ -62,7 +62,7 @@
         if (el.matches('.RichContent-EntityWord') || /^https?:\/\/(zhida|www)\.zhihu\.com\/search\b/.test(url)) {
             return text;
         }
-        if (state.fullCopy && card) {
+        if (state.fullText && card) {
             const tag = el.querySelector('.tag')?.textContent.trim() || '链接';
             const label = el.dataset.text?.trim();
             return { quote: `> **[${escapeText(tag)}]** ${link(label ? escapeText(label) : text, url)}` };
@@ -408,14 +408,14 @@
         const author = profile || item.querySelector('.AuthorInfo-name');
         const name = author?.textContent.replace(/\u200b/g, '').trim();
         const state = {
-            fullCopy: mode === 'copy',
+            fullText: !excerpt,
             url: sourceUrl(item),
             notes: new Map(),
             images: mode === 'zip' ? new Map() : null,
             missingImages: 0, missingMath: 0, posters: 0, online: 0,
         };
         const parts = [];
-        if (!excerpt && mode !== 'body') {
+        if (state.fullText) {
             if (title) parts.push('# ' + escapeText(title));
             if (isPost) {
                 const cover = coverUrl(item, title, body);
@@ -428,18 +428,16 @@
         for (const [note, index] of state.notes) parts.push(`[^${index}]: ${note}`);
 
         const credits = [];
-        const multiline = state.fullCopy || excerpt;
-        if (multiline && state.url) credits.push('原文链接：' + link(state.url, state.url));
+        if (state.url) credits.push('原文链接：' + link(state.url, state.url));
         if (name) credits.push('作者：' + link(escapeText(name), urlOf(profile?.getAttribute('href'))));
-        if (!multiline && state.url) credits.push(link('查看原文', state.url));
-        if (state.fullCopy) {
+        if (state.fullText) {
             const time = item.querySelector('.ContentItem-time.full')
                 || item.querySelector('.ContentItem-time[role="button"]')
                 || item.querySelector('.ContentItem-time');
             const stamp = time?.textContent.replace(/\s+/g, ' ').trim();
             if (stamp) credits.push('时间：' + stamp);
         }
-        if (mode !== 'body' && credits.length) parts.push('---', credits.join(multiline ? '  \n' : ' · '));
+        if (credits.length) parts.push('---', credits.join('  \n'));
         const base = !isPost && name ? title + ' - ' + name : title;
         const filename = Array.from(base.replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' '))
             .slice(0, 60).join('').trim().replace(/[. ]+$/, '') || '知乎';

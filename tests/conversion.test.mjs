@@ -225,8 +225,12 @@ test('图片或公式缺少来源时给出具体提示', async t => {
     assert.match(await page.locator('.zhmd-status').innerText(), /1 张图片未加载，1 处公式缺少源码/);
 });
 
+const exportCard = '<a class="LinkCard" data-text="标题" href="/p/321"><span class="tag">回答</span></a>';
+const exportHeader = '<div class="AuthorInfo-name">甲</div><div class="ContentItem-time">编辑于 2026-06-30 22:25・广东</div>';
+const exportFooter = `> **[回答]** [标题](https://zhuanlan.zhihu.com/p/321)\n\n---\n\n原文链接：[${articleUrl}](${articleUrl})  \n作者：甲  \n时间：编辑于 2026-06-30 22:25・广东`;
+
 test('工具栏延迟挂载不重复，全文模式保留头尾，普通下载不请求图片', async t => {
-    const page = await article(t, '<p>正文</p>', '<img class="Post-TitleImage" src="/one.jpg">');
+    const page = await article(t, '<p>正文</p>' + exportCard, exportHeader + '<img class="Post-TitleImage" src="/one.jpg">');
     await page.evaluate(() => {
         document.querySelector('article').insertAdjacentHTML('beforeend', '<div class="ContentItem-actions"></div>');
         window.GM_xmlhttpRequest = () => { window.requested = true; };
@@ -238,8 +242,9 @@ test('工具栏延迟挂载不重复，全文模式保留头尾，普通下载�
     const [file] = await Promise.all([page.waitForEvent('download'), menuAction(page, '下载全文')]);
     assert.equal(file.suggestedFilename(), '示例.md');
     assert.equal(await page.locator('.zhmd-status.visible').innerText(), 'Markdown 已导出');
-    assert.equal(await readFile(await file.path(), 'utf8'),
-        `# 示例\n\n![封面](https://zhuanlan.zhihu.com/one.jpg)\n\n正文\n\n---\n\n[查看原文](${articleUrl})`);
+    const downloaded = await readFile(await file.path(), 'utf8');
+    assert.equal(downloaded, await page.evaluate(() => window.copied));
+    assert.ok(downloaded.endsWith(exportFooter));
     assert.equal(await page.evaluate(() => window.requested), undefined);
 });
 
@@ -273,7 +278,7 @@ test('离线包校验文件，重复图片只请求一次，保留普通链接�
     const src = 'https://pic1.zhimg.com/a.png';
     const page = await article(t, `<p><img src="${src}"><img src="${src}"><a href="${src}">图源</a></p>
         <pre>${src}</pre><img src="https://pic2.zhimg.com/b.jpg"><img src="https://example.org/not.jpg">
-        <img data-original="https://pic3.zhimg.com/b.jpg" src="https://pic3.zhimg.com/small.png">`);
+        <img data-original="https://pic3.zhimg.com/b.jpg" src="https://pic3.zhimg.com/small.png">` + exportCard, exportHeader);
     await page.evaluate(() => {
         window.requests = [];
         window.GM_xmlhttpRequest = req => {
@@ -289,6 +294,7 @@ test('离线包校验文件，重复图片只请求一次，保留普通链接�
     execFileSync('unzip', ['-t', zip]);
     // Git for Windows 的 unzip 会先展开工作目录中的 *.md。
     const md = execFileSync('unzip', ['-p', zip, '*.md'], { encoding: 'utf8', cwd: dirname(zip) });
+    assert.ok(md.endsWith(exportFooter));
     assert.equal(md.match(/!\[\]\(images\/001.png\)/g).length, 2);
     assert.ok(md.includes('[图源](' + src + ')') && md.includes('\n' + src + '\n'));
     assert.ok(md.includes('https://pic2.zhimg.com/b.jpg'));
@@ -301,7 +307,7 @@ test('离线包校验文件，重复图片只请求一次，保留普通链接�
     assert.match(await page.locator('.zhmd-status').innerText(), /Markdown 和图片已打包，2 张图片保留在线链接/);
 });
 
-test('仅全文复制为卡片添加引用和类型标签', async t => {
+test('全文为卡片添加引用和类型标签，选区保留普通链接', async t => {
     const page = await article(t, ['回答', '文字', '链接'].map(tag =>
         `<a class="LinkCard" data-text="标题" href="/p/321"><span class="tag">${tag}</span></a>`
     ).join(''));
