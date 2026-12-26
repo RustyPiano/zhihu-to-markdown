@@ -533,7 +533,7 @@
     style.textContent = `
         .zhmd {
             display: inline-flex; align-items: center; vertical-align: middle;
-            margin-inline-start: 10px; color: #646e7a; width: 130px;
+            margin-inline-start: 10px; color: var(--MapInfoSub, #8491a5); width: 130px;
             flex: 0 1 130px; min-width: 60px; container-type: inline-size;
             font: 14px/1.5 system-ui, sans-serif;
         }
@@ -543,7 +543,9 @@
             border: 0; padding: 0; white-space: nowrap; text-align: left;
         }
         .zhmd button { height: 32px; }
-        .zhmd button:hover, .zhmd button:focus-visible { color: #1772f6; }
+        .zhmd-copy { display: inline-flex; align-items: center; gap: 6px; }
+        .zhmd-copy svg { flex: none; }
+        .zhmd-more[aria-expanded=true]::after { transform: translateY(1px) rotate(225deg); }
         .zhmd .zhmd-more { width: 22px; text-align: center; }
         .zhmd-more::after {
             content: ''; display: inline-block; height: 5px; width: 5px;
@@ -553,13 +555,12 @@
         .zhmd-copy[data-state=ok] { color: #008353; }
         .zhmd-copy[data-state=error] { color: #b13c22; }
         .zhmd-copy:disabled { cursor: progress; }
-        @container (width < 125px) {
-            .zhmd-copy:not([data-state]) { font-size: 0; }
-            .zhmd-copy:not([data-state])::before { content: 'Markdown'; font: 14px system-ui; }
+        @container (width < 120px) {
+            .zhmd-copy:not([data-state]) span { font-size: 0; }
+            .zhmd-copy:not([data-state]) span::before { content: 'MD'; font: 14px system-ui; }
         }
-        @container (width < 95px) {
-            .zhmd-copy:not([data-state])::before { content: 'MD'; }
-            .zhmd .zhmd-more { width: 18px; }
+        @container (width < 70px) {
+            .zhmd-copy:not([data-state]) span, .zhmd-copy[data-state] svg { display: none; }
             .zhmd-copy[data-state] { font-size: 12px; }
         }
         .zhmd-menu, .zhmd-dialog, .zhmd-status {
@@ -585,7 +586,7 @@
             font: 14px/1.5 monospace; box-sizing: border-box; color: inherit; background: inherit;
         }
         .zhmd-dialog button { float: right; color: #1772f6; cursor: pointer; margin-left: 14px; }
-        html[data-theme=dark] .zhmd { color: #aab2c0; }
+        html[data-theme=dark] .zhmd { color: var(--MapInfoSub, #929aab); }
         html[data-theme=dark] :is(.zhmd-menu,.zhmd-dialog,.zhmd-status) { background: #252932; color: #eee; }
     `;
     document.head.append(style);
@@ -628,13 +629,14 @@
         more.disabled = true;
         button.disabled = true;
         clearTimeout(button.feedbackTimer);
-        const label = '复制 Markdown';
+        const label = 'Markdown';
+        const caption = button.querySelector('span');
         let outcome = '';
         status.remove();
         try {
             const result = convertToMarkdown(item, mode, range);
             if (mode === 'zip') {
-                button.textContent = '打包中';
+                caption.textContent = '打包中';
                 button.dataset.state = 'busy';
                 await saveZip(result, notify);
                 outcome = '已打包';
@@ -660,11 +662,11 @@
         } finally {
             button.disabled = false;
             more.disabled = false;
-            button.textContent = outcome || label;
+            caption.textContent = outcome || label;
             if (outcome) button.dataset.state = outcome === '未完成' ? 'error' : 'ok';
             else delete button.dataset.state;
             button.feedbackTimer = setTimeout(() => {
-                button.textContent = label;
+                caption.textContent = label;
                 delete button.dataset.state;
             }, 2000);
         }
@@ -675,11 +677,32 @@
     menu.popover = 'auto';
     document.body.append(menu);
 
-    function openMenu(item, trigger, range) {
+    let activeTrigger;
+    let hideTimer;
+    function keepMenu() {
+        clearTimeout(hideTimer);
+    }
+    function scheduleHide() {
+        keepMenu();
+        hideTimer = setTimeout(() => menu.hidePopover(), 250);
+    }
+    menu.onmouseenter = keepMenu;
+    menu.onmouseleave = scheduleHide;
+    menu.onbeforetoggle = event => {
+        if (event.newState === 'closed') {
+            keepMenu();
+            activeTrigger?.setAttribute('aria-expanded', 'false');
+            activeTrigger = null;
+        }
+    };
+
+    function openMenu(item, trigger, range, keyboard = false) {
+        keepMenu();
+        if (activeTrigger) menu.hidePopover();
         menu.replaceChildren();
         const actions = [
-            ['body', '仅复制正文'], ['selection', '复制选中内容'],
-            ['file', '下载 Markdown'], ['zip', '下载 Markdown 和图片'],
+            ['copy', '复制全文'], ['selection', '复制选区'],
+            ['file', '下载全文'], ['zip', '下载全文和图片'],
         ];
         for (const [mode, label] of actions) {
             const option = document.createElement('button');
@@ -693,18 +716,17 @@
             menu.append(option);
         }
         menu.showPopover();
+        activeTrigger = trigger;
         trigger.setAttribute('aria-expanded', 'true');
-        menu.ontoggle = () => {
-            if (!menu.matches(':popover-open')) {
-                trigger.setAttribute('aria-expanded', 'false');
-                menu.replaceChildren();
-            }
-        };
-        const rect = trigger.getBoundingClientRect();
-        const top = rect.bottom + menu.offsetHeight + 8 < innerHeight ? rect.bottom + 4 : rect.top - menu.offsetHeight - 4;
-        menu.style.top = Math.max(4, top) + 'px';
+        const rect = trigger.parentElement.getBoundingClientRect();
+        const height = menu.offsetHeight;
+        const above = rect.top >= height + 8 || rect.top > innerHeight - rect.bottom;
+        const nearest = menu.firstElementChild;
+        if (above) menu.replaceChildren(...Array.from(menu.children).reverse());
+        const top = above ? rect.top - height - 4 : rect.bottom + 4;
+        menu.style.top = Math.max(4, Math.min(top, innerHeight - height - 4)) + 'px';
         menu.style.left = Math.max(4, Math.min(rect.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 4)) + 'px';
-        menu.querySelector('button').focus({ preventScroll: true });
+        if (keyboard) nearest.focus({ preventScroll: true });
     }
 
     function addButton(item) {
@@ -721,10 +743,13 @@
         const button = document.createElement('button');
         button.className = 'zhmd-copy';
         button.type = 'button';
-        button.title = '复制 Markdown';
+        button.setAttribute('aria-label', '复制 Markdown');
         button.setAttribute('aria-live', 'polite');
-        button.textContent = '复制 Markdown';
-        button.onclick = () => perform(item, 'copy');
+        button.innerHTML = `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M7.024 3.75c0-.966.784-1.75 1.75-1.75h10.477c.966 0 1.75.783 1.75 1.75v11.498a1.75 1.75 0 0 1-1.75 1.75H8.774a1.75 1.75 0 0 1-1.75-1.75V3.75Zm1.75-.25a.25.25 0 0 0-.25.25v11.498c0 .139.112.25.25.25h10.477a.25.25 0 0 0 .25-.25V3.75a.25.25 0 0 0-.25-.25H8.774Z"/><path d="M5.5 7.5H3.75a.25.25 0 0 0-.25.25v11.498c0 .139.112.25.25.25h10.008a.25.25 0 0 0 .25-.25V17.5h1.5v1.998a1.75 1.75 0 0 1-1.75 1.75H3.75A1.75 1.75 0 0 1 2 19.498V7.75C2 6.784 2.784 6 3.75 6H5.5v1.5Z"/></svg><span>Markdown</span>`;
+        button.onclick = () => {
+            menu.hidePopover();
+            perform(item, 'copy');
+        };
         const more = document.createElement('button');
         more.type = 'button';
         more.className = 'zhmd-more';
@@ -732,13 +757,21 @@
         more.setAttribute('aria-expanded', 'false');
         let range;
         let closing;
+        controls.onpointerenter = event => {
+            if (event.pointerType !== 'mouse' || more.disabled) return;
+            keepMenu();
+            if (activeTrigger !== more) openMenu(item, more, selectionIn(item.querySelector(bodySelector)));
+        };
+        controls.onpointerleave = () => {
+            if (activeTrigger === more) scheduleHide();
+        };
         more.onpointerdown = () => {
             closing = more.getAttribute('aria-expanded') === 'true';
             range = selectionIn(item.querySelector(bodySelector));
         };
-        more.onclick = () => {
+        more.onclick = event => {
             if (closing || more.getAttribute('aria-expanded') === 'true') menu.hidePopover();
-            else openMenu(item, more, range || selectionIn(item.querySelector(bodySelector)));
+            else openMenu(item, more, range || selectionIn(item.querySelector(bodySelector)), !event.detail);
             closing = false;
             range = null;
         };

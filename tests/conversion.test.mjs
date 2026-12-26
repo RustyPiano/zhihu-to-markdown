@@ -182,7 +182,7 @@ test('内容为空时不报告复制成功', async t => {
 });
 
 async function menuAction(page, label) {
-    await page.locator('.zhmd-more').first().click();
+    await page.locator('.zhmd-more').first().hover();
     await page.getByRole('button', { name: label, exact: true }).click();
 }
 
@@ -224,7 +224,7 @@ test('图片或公式缺少来源时给出具体提示', async t => {
     assert.match(await page.locator('.zhmd-status').innerText(), /1 张图片未加载，1 处公式缺少源码/);
 });
 
-test('工具栏延迟挂载不重复，正文模式排除头尾，普通下载不请求图片', async t => {
+test('工具栏延迟挂载不重复，全文模式保留头尾，普通下载不请求图片', async t => {
     const page = await article(t, '<p>正文</p>', '<img class="Post-TitleImage" src="/one.jpg">');
     await page.evaluate(() => {
         document.querySelector('article').insertAdjacentHTML('beforeend', '<div class="ContentItem-actions"></div>');
@@ -232,9 +232,9 @@ test('工具栏延迟挂载不重复，正文模式排除头尾，普通下载�
     });
     await page.locator('.ContentItem-actions .zhmd').waitFor();
     assert.equal(await page.locator(button).count(), 1);
-    await menuAction(page, '仅复制正文');
-    assert.equal(await page.evaluate(() => window.copied), '正文');
-    const [file] = await Promise.all([page.waitForEvent('download'), menuAction(page, '下载 Markdown')]);
+    await menuAction(page, '复制全文');
+    assert.match(await page.evaluate(() => window.copied), /^# 示例[\s\S]*正文[\s\S]*原文链接/);
+    const [file] = await Promise.all([page.waitForEvent('download'), menuAction(page, '下载全文')]);
     assert.equal(file.suggestedFilename(), '示例.md');
     assert.equal(await readFile(await file.path(), 'utf8'),
         `# 示例\n\n![封面](https://zhuanlan.zhihu.com/one.jpg)\n\n正文\n\n---\n\n[查看原文](${articleUrl})`);
@@ -250,7 +250,7 @@ test('菜单与快捷键复制选区，保留行内格式和来源，不复制�
         const selection = window.getSelection();
         selection.setBaseAndExtent(document.querySelector('b').firstChild, 0, document.querySelector('.ztext-math').firstChild, 1);
     });
-    await menuAction(page, '复制选中内容');
+    await menuAction(page, '复制选区');
     assert.equal(await page.evaluate(() => window.copied), '**重点** $x^2$' + footer);
     await page.evaluate(() => window.getSelection().selectAllChildren(document.querySelector('b')));
     await page.keyboard.press('Alt+Shift+KeyM');
@@ -260,8 +260,8 @@ test('菜单与快捷键复制选区，保留行内格式和来源，不复制�
 test('多个回答之间的选区不会误复制', async t => {
     const page = await open(t, answerUrl, answer(11, '第一条') + answer(22, '第二条'));
     await page.evaluate(() => window.getSelection().selectAllChildren(document.body));
-    await page.locator('.zhmd-more').first().click();
-    assert.ok(await page.getByText('复制选中内容').isDisabled());
+    await page.locator('.zhmd-more').first().hover();
+    assert.ok(await page.getByText('复制选区').isDisabled());
     await page.keyboard.press('Escape');
     assert.ok(await page.locator('.zhmd-menu').isHidden());
 });
@@ -280,7 +280,7 @@ test('离线包校验文件，重复图片只请求一次，保留普通链接�
             canvas.toBlob(blob => req.onload({ status: 200, response: blob }));
         };
     });
-    const [file] = await Promise.all([page.waitForEvent('download'), menuAction(page, '下载 Markdown 和图片')]);
+    const [file] = await Promise.all([page.waitForEvent('download'), menuAction(page, '下载全文和图片')]);
     assert.equal(file.suggestedFilename(), '示例.zip');
     const zip = await file.path();
     execFileSync('unzip', ['-t', zip]);
@@ -308,4 +308,42 @@ test('仅全文复制为卡片添加引用和类型标签', async t => {
     await page.evaluate(() => window.getSelection().selectAllChildren(document.querySelector('.Post-RichText')));
     await page.keyboard.press('Alt+Shift+KeyM');
     assert.equal(await page.evaluate(() => window.copied), target.repeat(3) + `\n\n---\n\n原文链接：[${articleUrl}](${articleUrl})`);
+});
+
+test('悬停向上展开，移入菜单保持，离开延时关闭并复位箭头', async t => {
+    const page = await article(t, '<p>正文</p>', '<div style="height:300px"></div>');
+    const more = page.locator('.zhmd-more');
+    const menu = page.locator('.zhmd-menu');
+    const arrow = () => more.evaluate(el => getComputedStyle(el, '::after').transform);
+    const closed = await arrow();
+    await page.locator(button).hover();
+    assert.equal(await more.getAttribute('aria-expanded'), 'true');
+    assert.notEqual(await arrow(), closed);
+    assert.deepEqual(await menu.locator('button').allTextContents(), ['下载全文和图片', '下载全文', '复制选区', '复制全文']);
+    const box = await menu.boundingBox();
+    assert.ok(box.y + box.height < (await more.boundingBox()).y);
+    await menu.hover();
+    await page.waitForTimeout(320);
+    assert.ok(await menu.isVisible());
+    await page.mouse.move(600, 500);
+    assert.ok(await menu.isVisible());
+    await menu.waitFor({ state: 'hidden' });
+    assert.equal(await arrow(), closed);
+    await more.hover();
+    await page.keyboard.press('Escape');
+    assert.equal(await more.getAttribute('aria-expanded'), 'false');
+    assert.equal(await arrow(), closed);
+});
+
+test('切换回答与点击外部同步更新箭头，向下展开时全文最近', async t => {
+    const page = await open(t, answerUrl, answer(23, '甲') + '<div style="height:250px"></div>' + answer(24, '乙'));
+    const more = page.locator('.zhmd-more');
+    const expanded = () => more.evaluateAll(nodes => nodes.map(el => el.getAttribute('aria-expanded')));
+    await more.first().hover();
+    assert.deepEqual(await expanded(), ['true', 'false']);
+    assert.deepEqual(await page.locator('.zhmd-menu button').allTextContents(), ['复制全文', '复制选区', '下载全文', '下载全文和图片']);
+    await more.last().hover();
+    assert.deepEqual(await expanded(), ['false', 'true']);
+    await page.mouse.click(600, 500);
+    assert.deepEqual(await expanded(), ['false', 'false']);
 });
